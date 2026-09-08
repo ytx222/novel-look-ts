@@ -7,3 +7,4 @@ node_modules/
 *.vsix
 /config
 README-local.md
+README.local.md

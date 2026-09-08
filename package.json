@@ -403,6 +403,7 @@
 		"watch": "node esbuild.config.js --watch",
 		"package": "node esbuild.config.js --production",
 		"test-compile": "tsc -p ./",
+		"test:startup": "node node_modules/typescript/bin/tsc -p ./ && node node_modules/mocha/bin/mocha --ui tdd tests/startup.test.js",
 		"test-watch": "tsc -watch -p ./",
 		"pretest": "npm run test-compile && npm run lint",
 		"lint": "eslint src --ext ts",

@@ -9,7 +9,7 @@ import { init, command } from './index';
 /**
  * 拓展激活的事件,激活拓展时执行,拓展激活事件只会执一次
  */
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
 	let t = console.warn;
 	t('novel-look-ts 拓展初始化');
 
@@ -21,7 +21,7 @@ export function activate(context: vscode.ExtensionContext) {
 	console.log(context.globalStorageUri);
 	// 初始化自己的文件夹
 
-	init(context);
+	await init(context);
 
 	interface CommandList {
 		// 字符串类型的键  和 拥有任意参数并返回任意值的函数
