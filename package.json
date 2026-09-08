@@ -29,7 +29,22 @@
 	"icon": "img/fish.png",
 	"activationEvents": [
 		"onView:novelLookTreeView",
-		"onCommand:novel-look.openWebView"
+		"onCommand:novel-look.openWebView",
+		"onCommand:novel-look.openStatusBar",
+		"onCommand:novel-look.openComment",
+		"onCommand:novel-look.toggleReader",
+		"onCommand:novel-look.hideReader",
+		"onCommand:novel-look.nextLine",
+		"onCommand:novel-look.prevLine",
+		"onCommand:novel-look.selectReadingChapter",
+		"onCommand:novel-look.nextChapter",
+		"onCommand:novel-look.prevChapter",
+		"onStartupFinished",
+		"onCommand:novel-look.importBooks",
+		"onCommand:novel-look.configureWebDAV",
+		"onCommand:novel-look.testWebDAV",
+		"onCommand:novel-look.syncNow",
+		"onCommand:novel-look.clearWebDAVPassword"
 	],
 	"main": "./dist/extension.js",
 	"contributes": {
@@ -218,6 +233,51 @@
 					],
 					"scope": "application",
 					"description": "用户自定义主题,格式\n{name:'名称',bg:'#000', color:'#000', btnBg:'#000', btnColor:'#000', btnActive:'#000', btnActiveBorder:'#000',navBg?:'#000',textColor?:'#000',}[]"
+				},
+				"novelLook.reader.maxCharacters": {
+					"type": "number",
+					"default": 45,
+					"minimum": 10,
+					"maximum": 120,
+					"description": "状态栏和注释阅读每次显示的最大字符数。长行会分段，使用上一行/下一行继续阅读。"
+				},
+				"novelLook.webdav.enabled": {
+					"type": "boolean",
+					"default": false,
+					"description": "启用书籍和阅读进度的 WebDAV 同步。请先运行“配置 WebDAV 同步”。",
+					"scope": "machine"
+				},
+				"novelLook.webdav.autoSync": {
+					"type": "boolean",
+					"default": true,
+					"description": "打开阅读期间每 3 分钟同步一次，阅读暂停 30 秒后额外同步，关闭阅读时再完成最后一次同步。关闭后仅手动同步。",
+					"scope": "machine"
+				},
+				"novelLook.webdav.url": {
+					"type": "string",
+					"default": "https://dav.jianguoyun.com/dav/",
+					"description": "WebDAV 服务器 HTTPS 地址。坚果云使用默认值。",
+					"scope": "machine"
+				},
+				"novelLook.webdav.username": {
+					"type": "string",
+					"default": "",
+					"description": "WebDAV 用户名，坚果云填写账号邮箱。应用密码通过配置命令存入本机安全存储。",
+					"scope": "machine"
+				},
+				"novelLook.webdav.directory": {
+					"type": "string",
+					"default": "novel-look",
+					"description": "云端独立同步目录。多台设备请填写相同目录。",
+					"scope": "machine"
+				},
+				"novelLook.webdav.maxBookSizeMB": {
+					"type": "number",
+					"default": 50,
+					"minimum": 1,
+					"maximum": 500,
+					"description": "单本书上传大小上限（MB）。本地超限文件跳过；云端书籍不会自动下载。",
+					"scope": "machine"
 				}
 			}
 		},
@@ -305,6 +365,78 @@
 				"category": "小说阅读",
 				"icon": "img/refresh.png",
 				"title": "删除"
+			},
+			{
+				"command": "novel-look.openStatusBar",
+				"category": "小说阅读",
+				"title": "在状态栏阅读"
+			},
+			{
+				"command": "novel-look.openComment",
+				"category": "小说阅读",
+				"title": "在编辑器注释中阅读"
+			},
+			{
+				"command": "novel-look.toggleReader",
+				"category": "小说阅读",
+				"title": "显示或隐藏阅读"
+			},
+			{
+				"command": "novel-look.hideReader",
+				"category": "小说阅读",
+				"title": "隐藏所有阅读视图"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"category": "小说阅读",
+				"title": "阅读下一行"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"category": "小说阅读",
+				"title": "阅读上一行"
+			},
+			{
+				"command": "novel-look.selectReadingChapter",
+				"category": "小说阅读",
+				"title": "选择阅读章节"
+			},
+			{
+				"command": "novel-look.nextChapter",
+				"category": "小说阅读",
+				"title": "阅读下一章"
+			},
+			{
+				"command": "novel-look.prevChapter",
+				"category": "小说阅读",
+				"title": "阅读上一章"
+			},
+			{
+				"command": "novel-look.importBooks",
+				"category": "小说阅读",
+				"title": "导入 TXT 书籍",
+				"icon": "$(add)"
+			},
+			{
+				"command": "novel-look.configureWebDAV",
+				"category": "小说阅读",
+				"title": "配置 WebDAV 同步"
+			},
+			{
+				"command": "novel-look.testWebDAV",
+				"category": "小说阅读",
+				"title": "测试 WebDAV 连接"
+			},
+			{
+				"command": "novel-look.syncNow",
+				"category": "小说阅读",
+				"title": "立即同步书籍和进度",
+				"icon": "$(cloud)"
+			},
+			{
+				"command": "novel-look.clearWebDAVPassword",
+				"category": "小说阅读",
+				"title": "删除本机 WebDAV 密码"
 			}
 		],
 		"keybindings": [
@@ -317,6 +449,45 @@
 				"command": "novel-look.openWebView",
 				"key": "alt+s",
 				"mac": "alt+s"
+			},
+			{
+				"command": "novel-look.openStatusBar",
+				"key": "alt+shift+s",
+				"mac": "alt+shift+s"
+			},
+			{
+				"command": "novel-look.openComment",
+				"key": "alt+shift+c",
+				"mac": "alt+shift+c"
+			},
+			{
+				"command": "novel-look.toggleReader",
+				"key": "alt+shift+h",
+				"mac": "alt+shift+h"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "alt+down",
+				"mac": "alt+down",
+				"when": "novelLook.inlineReading"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "alt+up",
+				"mac": "alt+up",
+				"when": "novelLook.inlineReading"
+			},
+			{
+				"command": "novel-look.nextChapter",
+				"key": "alt+right",
+				"mac": "alt+right",
+				"when": "novelLook.inlineReading"
+			},
+			{
+				"command": "novel-look.prevChapter",
+				"key": "alt+left",
+				"mac": "alt+left",
+				"when": "novelLook.inlineReading"
 			}
 		],
 		"menus": {
@@ -350,6 +521,41 @@
 					"command": "novel-look.hideReadChapter",
 					"when": "view == novelLookTreeView",
 					"group": ""
+				},
+				{
+					"command": "novel-look.openStatusBar",
+					"when": "view == novelLookTreeView",
+					"group": "reading"
+				},
+				{
+					"command": "novel-look.openComment",
+					"when": "view == novelLookTreeView",
+					"group": "reading"
+				},
+				{
+					"command": "novel-look.importBooks",
+					"when": "view == novelLookTreeView",
+					"group": "navigation"
+				},
+				{
+					"command": "novel-look.configureWebDAV",
+					"when": "view == novelLookTreeView",
+					"group": "webdav"
+				},
+				{
+					"command": "novel-look.testWebDAV",
+					"when": "view == novelLookTreeView",
+					"group": "webdav"
+				},
+				{
+					"command": "novel-look.syncNow",
+					"when": "view == novelLookTreeView",
+					"group": "webdav"
+				},
+				{
+					"command": "novel-look.clearWebDAVPassword",
+					"when": "view == novelLookTreeView",
+					"group": "webdav"
 				}
 			],
 			"view/item/context": [
