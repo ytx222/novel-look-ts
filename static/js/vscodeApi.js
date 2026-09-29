@@ -1,7 +1,9 @@
 /* eslint-env browser */
 
-import { dispatchCustomEvent, getScroll } from './dom.js';
+import { dispatchCustomEvent, el } from './dom.js';
+import { getVisiblePosition, setPosition } from './position.js';
 
+/** VS Code Webview API 桥接对象，用于读写状态并向扩展端发消息。 */
 // eslint-disable-next-line no-undef
 const vscode = acquireVsCodeApi();
 
@@ -18,8 +20,10 @@ export let cache = {
 	// theme: {},
 };
 // 方便调试
+/** 暴露给调试控制台的当前 Webview 缓存对象。 */
 window.cache = cache;
 
+/** 读取 VS Code 为当前 Webview 保存的状态。 */
 export function getState() {
 	return vscode.getState();
 }
@@ -37,33 +41,49 @@ export function setCache(key, value) {
 	vscode.setState(cache);
 }
 
-/**
- * 保存当前章节的滚动高度
- *
- * @param {number} scroll
- * @param {boolean} isPostMsg
- */
-export function saveScroll(scroll = getScroll(), isPostMsg = true) {
-	console.log({ scroll, isPostMsg });
-	// 如果滚动高度未变化,则无意义
-	if (scroll === cache.readScroll) return;
-	// TODO: 未来保存更多的信息,如段落index,pageWidth,以实现页面宽度变化时的自适应
-	// 这里需要被调用,所以缓存的方法名是读取 readCacheScroll
-	setCache('readScroll', scroll);
-	// console.warn("save_Scroll", scroll);
-	if (isPostMsg) {
-		postMsg('saveScroll', { key: 'catch_' + cache?.showChapter?.title, value: scroll });
+/** 正在设置阅读位置时为 true，避免设置过程触发保存。 */
+let settingPosition = false;
+/** 当前排队的位置设置动画帧，用于章节切换时取消过期设置。 */
+let positionFrame = 0;
+
+/** 计算并保存视口内第一个可见正文位置，然后通知扩展端。 */
+export function savePosition() {
+	if (settingPosition || !cache.showChapter?.sessionId || !el?.content) return;
+	if (document.hidden || !el.main.clientWidth || !el.main.clientHeight) return;
+	const position = getVisiblePosition(el.main, el.content, cache.setting.screenDirection);
+	const previous = cache.readPosition;
+	if (previous?.lineOffset === position.lineOffset && previous?.characterOffset === position.characterOffset) return;
+	setCache('readPosition', position);
+	postMsg('savePosition', { sessionId: cache.showChapter.sessionId, position });
+}
+
+/** 等待正文完成布局后，按行索引和行内字符偏移设置位置。 */
+export function setReadingPosition(position) {
+	settingPosition = true;
+	cancelAnimationFrame(positionFrame);
+	setCache('readPosition', position);
+	positionFrame = requestAnimationFrame(() => {
+		setPosition(el.main, el.content, position, cache.setting.screenDirection);
+		positionFrame = requestAnimationFrame(() => {
+			settingPosition = false;
+		});
+	});
+}
+
+/** 重新应用缓存中的阅读位置，供缩放、旋转等布局变化后调用。 */
+export function preserveReadingPosition() {
+	if (cache.readPosition) setReadingPosition(cache.readPosition);
+}
+
+/** 切换模式或关闭页面前，保存第一个可见位置并回传给扩展端。 */
+export function flushPosition(id) {
+	savePosition();
+	if (cache.readPosition && cache.showChapter?.sessionId) {
+		postMsg('flushed', { id, sessionId: cache.showChapter.sessionId, position: cache.readPosition });
 	}
 }
 
-/**
- * 发送消息
- * @param {PostMessageTypes} type
- * @param {*} data
- */
-/**
- * @type {PostMessageFn}
- */
+/** 向扩展端发送 Webview 消息。 */
 export function postMsg(type, data) {
 	console.log('子页面-postMsg', type, data);
 	vscode.postMessage({ type, data });
@@ -74,9 +94,8 @@ export function postMsg(type, data) {
  * @param {'next' | 'prev'} type
  */
 export const chapterToggle = type => {
+	savePosition();
 	postMsg('chapterToggle', type);
-	//切换章节时,清除当前章节的缓存滚动高度
-	saveScroll(0, false);
 	// 清空选择
 	document.getSelection()?.empty();
 	dispatchCustomEvent('chapterToggle', { toggleType: type });

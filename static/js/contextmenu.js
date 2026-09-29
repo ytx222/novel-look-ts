@@ -1,5 +1,5 @@
 import { ElementParentIterator, dispatchCustomEvent } from "./dom.js";
-import { cache, nextChapter, postMsg, setCache } from "./vscodeApi.js";
+import { cache, nextChapter, postMsg, setCache, preserveReadingPosition } from "./vscodeApi.js";
 import { changeTheme } from "./webView.js";
 import { updateZoom } from "./scroll.js";
 
@@ -146,6 +146,7 @@ window.addEventListener("DOMContentLoaded", function () {
 			document.body.className = `body init screenDirection-${value}`;
 			const newSetting = { ...cache.setting, screenDirection: +value };
 			setCache("setting", newSetting);
+			preserveReadingPosition();
 			document
 				.querySelector(".rotate-screen-items .item.on")
 				?.classList.remove("on");

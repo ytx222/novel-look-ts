@@ -113,6 +113,7 @@ export class Book extends vscode.TreeItem {
 		} catch (error) {
 			console.error(error);
 			vscode.window.showInformationMessage('获取书内容失败,错误信息已打印到控制台');
+			throw error;
 		}
 	}
 
@@ -128,11 +129,10 @@ export class Book extends vscode.TreeItem {
 		setSync(
 			...[
 				// 设置需要同步的缓存key
-				'book_' + this.label,
-				'lastOpenChapter',
-				'isShowReadChapter',
-				// 'saveScroll',
-			]
+			'book_' + this.label,
+			'lastOpenChapter',
+			'isShowReadChapter',
+		]
 		);
 	}
 

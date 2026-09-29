@@ -49,8 +49,10 @@ declare global {
 		showChapter: {
 			title: string;
 			list: string[];
+			sessionId: number;
+			position: { lineOffset: number; characterOffset: number };
 		};
-		readScroll: number;
+		readPosition: { lineOffset: number; characterOffset: number } | null;
 		// screenDirection:1|2|3|4
 		// theme: {
 		// 	use: number;

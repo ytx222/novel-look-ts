@@ -1,11 +1,10 @@
 import * as vscode from 'vscode';
 import { Book } from './Book';
-import { setState } from '../util/util';
 
-import { showChapter } from '../webView';
+import { openChapter, ReaderMode } from '../reader';
 
 /** 当前显示章节 */
-export let curChapter: Chapter;
+export { currentChapter as curChapter } from '../reader';
 
 export interface LastChapterData {
 	title: string;
@@ -75,21 +74,10 @@ export class Chapter extends vscode.TreeItem {
 	 * 打开本章
 	 *
 	 */
-	async openThis() {
-		// console.log(this.i, this.txtIndex, this.size);
-		curChapter = this;
-		await this.getTxt();
-		let lineList = this.parseChapterTxt_WebView();
-		// 缓存最后打开的章节
-		const data: LastChapterData = {
-			title: this.label,
-			i: this.i,
-			bookName: this.book.label,
-			fullPath: this.book.fullPath,
-		};
-		setState('lastOpenChapter', data);
-		showChapter(this.label, lineList);
+	async openThis(mode?: ReaderMode) {
+		await openChapter(this, mode);
 	}
+
 	/**
 	 * 处理章节的内容,对于webView,不需要太多处理,给他数组就行,剩下的用css解决
 	 */

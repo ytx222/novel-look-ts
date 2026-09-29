@@ -25,7 +25,7 @@ window.addEventListener('DOMContentLoaded', () => {
 	document.getElementById('run-layout-tests').onclick = async () => {
 		const results = document.getElementById('test-results');
 		results.textContent = '测试中';
-		const { getVisiblePosition, restorePosition } = await import('/static/js/position.js');
+		const { getVisiblePosition } = await import('/static/js/position.js');
 		const { cache, savePosition, preserveReadingPosition, setCache } = await import('/static/js/vscodeApi.js');
 		const { updateZoom } = await import('/static/js/scroll.js');
 		const main = document.querySelector('.main');
@@ -64,11 +64,9 @@ window.addEventListener('DOMContentLoaded', () => {
 			content.style.width = '';
 			updateZoom(1);
 			await frames();
-			const pixel = main.scrollTop;
-			send('showChapter', { sessionId: ++sessionId, title: '旧记录迁移', list: lines, position: { lineOffset: 0, characterOffset: 0 }, legacyScroll: pixel });
+			send('showChapter', { sessionId: ++sessionId, title: '直接行进度', list: lines, position: { lineOffset: 12, characterOffset: 4 } });
 			await frames();
-			const migration = messages.filter(message => message.type === 'savePosition' && message.data.sessionId === sessionId).at(-1);
-			assert(migration?.data.position.lineOffset > 0, '旧像素进度迁移为行 offset');
+			assert(getVisiblePosition(main, content).lineOffset === 12, '直接按行索引恢复进度');
 			send('showChapter', { sessionId: ++sessionId, title: '同名章节', list: ['另一部书的内容', ...lines], position: { lineOffset: 0, characterOffset: 0 } });
 			await frames();
 			send('showChapter', { sessionId: ++sessionId, title: '同名章节', list: ['新内容已加载', ...lines], position: { lineOffset: 0, characterOffset: 0 } });
@@ -80,7 +78,6 @@ window.addEventListener('DOMContentLoaded', () => {
 			await frames();
 			const flushed = messages.find(message => message.type === 'flushed' && message.data.id === 42);
 			assert(flushed?.data.position.lineOffset > 0, '切换模式前同步可见行');
-			assert(!messages.some(message => message.type === 'saveScroll'), '不再写入滚动高度');
 			const beforeHide = JSON.stringify(cache.readPosition);
 			main.style.display = 'none';
 			savePosition();

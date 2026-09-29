@@ -3,7 +3,9 @@
  */
 console.log('log 执行');
 
+/** 未配置日志实现时使用的空函数。 */
 const defaultFn = (..._: any[]): any => void 0;
+/** 可替换的日志实现，默认绑定到全局 console。 */
 let _log = defaultFn;
 let _warn = defaultFn;
 let _error = defaultFn;

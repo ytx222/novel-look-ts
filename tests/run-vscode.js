@@ -29,7 +29,10 @@ exports.activate = async context => {
 	const text = '第一章 开始\\n开篇正文\\n第二章 继续\\n' + Array.from({ length: 60 }, (_, i) => '正文行 ' + i + '：' + '用于实际窗口的阅读进度验证。'.repeat(20)).join('\\n') + '\\n第三章 最后\\n结尾正文';
 	await vscode.workspace.fs.writeFile(bookUri, Buffer.from(text));
 	await context.globalState.update('lastOpenChapter', { fullPath: bookUri.fsPath, bookName: 'example', i: 2, title: '第二章 继续' });
-	await context.globalState.update('saveScroll', { key: 'catch_第二章 继续', value: 1800 });
+	await context.globalState.update('readingProgress:' + bookUri.fsPath, {
+		version: 1, fullPath: bookUri.fsPath, bookName: 'example', i: 2, title: '第二章 继续',
+		lineOffset: 4, characterOffset: 0, updatedAt: 1,
+	});
 	const testContext = Object.create(context, { extensionUri: { value: vscode.Uri.file(root) }, extension: { value: { packageJSON: { ...require(path.join(root, 'package.json')), isUnderDevelopment: true } } } });
 	await require('./out/extension').activate(testContext);
 	const api = { context: testContext, reader: require('./out/reader') };

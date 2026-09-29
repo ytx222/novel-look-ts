@@ -13,17 +13,22 @@ import {
 import { Book } from "./Book";
 import { Chapter, ChapterGroup, LastChapterData, curChapter } from "./Chapter";
 import { BookDir } from "./BookDir";
+import * as reader from "../reader";
 
 /**
  * 子节点类型
  */
 type TreeItem = BookDir | Book | Chapter | ChapterGroup;
 
+/** 最近一次打开的章节，用于书架排序和快捷键恢复。 */
 export let lastChapter: LastChapterData;
 
 export const parseTree = (arr: FileTreeItem[], map?: Map<string, Book>) => {
 	let res = arr.map((item) => {
 		if (item.type === vscode.FileType.Directory) {
+			// 递归收集子目录内的书,保证 bookMap 包含所有层级的书
+			// (否则最近阅读的书如果在子目录内, openWebView 时会找不到)
+			map && parseTree(item.child || [], map);
 			return new BookDir(item);
 		}
 		// 如果是
@@ -162,7 +167,8 @@ async function showChapter(e: TreeItem | null | undefined): Promise<void> {
 	if (e && e instanceof Chapter) {
 		// console.log("showChapter---执行");
 		// 打开章节
-		e.openThis();
+		await reader.prepareOpen();
+		await e.openThis();
 	} else if (e && e instanceof Book) {
 		// 对书执行
 		vscode.window.showInformationMessage("无法对书进行此操作");
@@ -175,46 +181,14 @@ async function showChapter(e: TreeItem | null | undefined): Promise<void> {
 export async function nextChapter() {
 	console.warn("nextChapter=========");
 	// 对一个章节进行下一章命令时,会记录当前章节已读
-	changeChapter(1, "下", true);
+	await reader.moveChapter(1);
 }
 export async function prevChapter() {
 	console.warn("prevChapter=========");
-	changeChapter(-1, "上");
+	await reader.moveChapter(-1);
 }
-/**
- * 切换章节
- * @param {Number} n
- * @param {String} s
- * @param {Boolean} isSave 是否保存当前章节为已读章节
- */
-async function changeChapter(n: number, s: string, isSave = false) {
-	//TODO: 日志
-	// console.log('changeChapter', n, s, isSave);
-	if (curChapter) {
-		if (isSave) {
-			//记录当前章节为已读
-			curChapter.setThisRead();
-		}
-		let curBook = curChapter.book;
-		let index = curChapter.i;
-		let newChapter = curBook.chapterList[index + n];
-
-		if (newChapter) {
-			newChapter.openThis();
-		} else {
-			vscode.window.showInformationMessage(`未找到${s}一章`);
-		}
-	} else {
-		vscode.window.showInformationMessage(
-			`未找到当前章,也许是出错了,请关闭再试一次`
-		);
-	}
-}
-/**
- * 关闭webview
- */
 async function closeWebView() {
-	await webView.closeWebView();
+	await reader.hide();
 }
 /**
  * 关闭后重新打开webview

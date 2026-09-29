@@ -335,6 +335,23 @@ suite('WebDAV book and progress sync', function () {
 		assert.strictEqual(requests.length, afterHide, 'hidden reader must cancel subsequent automatic timers');
 	});
 
+	test('disabling the interval still flushes the final reading sync on hide', async () => {
+		const a = await device('manual-only-final', { 'example.txt': text });
+		a.settings.set('webdav.autoSync', false);
+		const inputs = [url, 'fixture-user', 'novel-look', 'fixture-password'];
+		a.vscode.window.showInputBox = async options => {
+			const value = inputs.shift();
+			assert.strictEqual(options.validateInput(value), undefined);
+			return value;
+		};
+		await a.commands.get('novel-look.configureWebDAV')();
+		await a.open();
+		const beforeHide = requests.length;
+		await a.commands.get('novel-look.hideReader')();
+		assert.ok(requests.length > beforeHide, 'closing the reader must still perform the final sync');
+		assert.ok(files.has('/dav/novel-look/library.json'));
+	});
+
 	test('reader pulls newer remote progress before constructing the chapter and does not overwrite it on open', async () => {
 		const pullText = text + '\n云端读取专用内容';
 		const source = await device('pull-source', { 'example.txt': pullText });

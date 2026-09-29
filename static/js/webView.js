@@ -6,7 +6,9 @@ import {
 	getState,
 	setCache,
 	cache,
-	saveScroll,
+	savePosition,
+	restoreReadingPosition,
+	flushPosition,
 	postMsg,
 	nextChapter,
 	prevChapter,
@@ -66,7 +68,7 @@ let fn = {
 
 		document.body.className = `body init screenDirection-${cache.setting.screenDirection}`;
 	},
-	/*显示章节*/
+	/* 章节身份使用会话编号，同名章节也必须刷新。 */
 	showChapter(data) {
 		// 拦截重复的显示
 		if (data.title === (cache.showChapter && cache.showChapter.title)) {

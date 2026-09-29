@@ -3,7 +3,9 @@
  */
 
 import * as vscode from 'vscode';
+/** 缩短 VS Code URI 类型引用。 */
 const Uri = vscode.Uri;
+/** 读取书架目录使用的 VS Code 文件系统接口。 */
 let _fs = vscode.workspace.fs;
 import * as config from './../config';
 
@@ -17,8 +19,11 @@ type dir = [string, vscode.FileType];
 // 没啥好名字
 // const encoding = require('./encoding/index');
 
+/** 不参与书架扫描的目录名称。 */
 let ignoreDir = config.get<String[]>('ignoreDir', []);
+/** 不参与书架扫描的文件名称。 */
 let ignoreFileName = config.get<String[]>('ignoreFileName', []);
+/** 判断文件是否为小说文本的配置正则。 */
 let novelName = new RegExp(config.get('match.novelName', ''));
 
 export interface FileTreeItem {

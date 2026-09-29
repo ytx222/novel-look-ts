@@ -1,7 +1,5 @@
 import * as vscode from 'vscode';
-/**
- * @type {}
- */
+/** 扩展上下文，统一提供全局状态、扩展目录和跨模块存储。 */
 let content: vscode.ExtensionContext;
 
 export function init(_content: vscode.ExtensionContext): void {
@@ -12,9 +10,9 @@ export function init(_content: vscode.ExtensionContext): void {
  * @param {String} key 键
  * @param {Object} value 默认值
  */
-export function setState(key: string, value: any): void {
+export function setState(key: string, value: any): Thenable<void> {
 	// console.warn('content.globalState',content.globalState);
-	content.globalState.update(key, value);
+	return content.globalState.update(key, value);
 }
 /**
  * 读取存储数据

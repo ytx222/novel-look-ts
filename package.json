@@ -239,7 +239,7 @@
 					"default": 45,
 					"minimum": 10,
 					"maximum": 120,
-					"description": "状态栏和注释阅读每次显示的最大字符数。长行会分段，使用上一行/下一行继续阅读。"
+					"description": "状态栏每次显示的最大字符数，长行会分段；注释阅读可通过占位符显示完整行。"
 				},
 				"novelLook.webdav.enabled": {
 					"type": "boolean",
@@ -250,7 +250,7 @@
 				"novelLook.webdav.autoSync": {
 					"type": "boolean",
 					"default": true,
-					"description": "打开阅读期间每 3 分钟同步一次，阅读暂停 30 秒后额外同步，关闭阅读时再完成最后一次同步。关闭后仅手动同步。",
+					"description": "打开阅读期间每 3 分钟同步一次，阅读暂停 30 秒后额外同步；关闭阅读时仍完成最后一次同步。关闭后不启动定时同步。",
 					"scope": "machine"
 				},
 				"novelLook.webdav.url": {
@@ -590,7 +590,7 @@
 		"viewsWelcome": [
 			{
 				"view": "novelLookTreeView",
-				"contents": "您还没有电子书,请添加电子书\n[添加](command:novel-look.openExplorer)"
+				"contents": "您还没有电子书，请导入 TXT 文件\n[导入书籍](command:novel-look.importBooks)\n[配置 WebDAV 同步](command:novel-look.configureWebDAV)"
 			}
 		]
 	},
@@ -613,7 +613,9 @@
 		"test-watch": "tsc -watch -p ./",
 		"pretest": "npm run test-compile && npm run lint",
 		"lint": "eslint src --ext ts",
-		"test": "node ./out/test/runTest.js"
+		"test": "node ./out/test/runTest.js",
+		"test:reader": "node node_modules/typescript/bin/tsc -p ./ && node node_modules/mocha/bin/mocha --ui tdd tests/*.test.js",
+		"test:webdav": "node node_modules/typescript/bin/tsc -p ./ && node node_modules/mocha/bin/mocha --ui tdd tests/webdav.test.js"
 	},
 	"devDependencies": {
 		"@types/glob": "^7.1.3",

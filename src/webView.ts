@@ -1,29 +1,38 @@
 import * as vscode from "vscode";
+import { clearTimeout } from "timers";
 import * as file from "./file/file";
 
 import * as config from "./config";
 import {
-	getState,
-	setState,
 	getExtensionUri,
-	getStateDefault,
 	sleep,
 	formatTime,
 } from "./util/util";
 import { command } from "./treeView/TreeViewProvider";
 import { getTargetStaticDir } from "./file/file";
+import { ReaderPage, ReadingPosition, updatePosition, mode, hide } from "./reader";
 
-//FIXME: 机制需要测试!!
-const scroll = new Map<string, number>();
-type saveScrollItem = [string, number];
+/** 面板尚未 ready 时暂存的最后一个阅读页面，ready 后由 initWebView 展示。 */
+let latestPage: ReaderPage | undefined;
+/** Webview 已完成初始化并能接收消息。 */
+let pageReady = false;
+/** flush 请求序号，用来匹配 Webview 返回的进度消息。 */
+let flushId = 0;
+/** 等待 Webview 返回 flush 结果的请求，超时、返回或面板关闭时完成。 */
+const pendingFlushes = new Map<number, () => void>();
+/** 当前扩展上下文，用于资源路径和订阅 Webview 事件。 */
 let content: vscode.ExtensionContext;
 
+/** 当前阅读 Webview 面板；面板关闭后恢复为 null。 */
 let panel: vscode.WebviewPanel | null = null;
 
 // TODO: 暂时放这里
+/** 是否已由阅读器切换到 Zen Mode。 */
 let isZenMode = false;
 
+/** 当前章节标题，用于更新面板标题。 */
 let curChapterTitle = "";
+/** Zen Mode 下的标题更新定时器。 */
 let titleTimer: NodeJS.Timeout;
 
 function updateTitle() {
@@ -42,18 +51,32 @@ function updateTitle() {
 /**
  * 显示某一章
  */
-export async function showChapter(title: string, list: string[]) {
+export async function showChapter(data: ReaderPage) {
+	latestPage = data;
 	if (!panel) {
-		// 初次显示webView,则需要初始化显示滚动高度
 		await createWebView();
-		initWebView(title, list);
-
 		return;
-	} else if (!panel.visible) {
-		// 如果当前webView存在,并且被隐藏了,则显示
-		panel.reveal();
 	}
-	await postMsg("showChapter", { title, list });
+	if (!panel.visible) panel.reveal();
+	if (pageReady) await postMsg('showChapter', data);
+}
+
+/** 切换展示模式前，让仍然存活的页面上报第一个可见行及其行内偏移。 */
+export async function flushProgress() {
+	if (!panel || !pageReady) return;
+	const id = ++flushId;
+	await new Promise<void>(resolve => {
+		const timer = setTimeout(() => {
+			pendingFlushes.delete(id);
+			resolve();
+		}, 250);
+		pendingFlushes.set(id, () => {
+			clearTimeout(timer);
+			pendingFlushes.delete(id);
+			resolve();
+		});
+		void postMsg('flushProgress', id);
+	});
 }
 
 /**
@@ -85,42 +108,26 @@ export async function createWebView() {
 			// retainContextWhenHidden: true,
 		}
 	);
+	pageReady = false;
 	let webview = panel.webview;
 	panel.iconPath = vscode.Uri.joinPath(getExtensionUri(), "/img/fish2.png");
-	webview.html = await getWebviewContent(uri);
+
 	// 关闭事件
 	panel.onDidDispose(onDidDispose, null, content.subscriptions);
 	// 消息事件
 	webview.onDidReceiveMessage(onMessage, null, content.subscriptions);
+	webview.html = await getWebviewContent(uri);
 	// 初始化完成后,设置style
 	// initWebView();
 	// 此方法结束后会继续执行showChapter
 	webview.cspSource;
 }
 // 初始化样式设置
-async function initWebView(title: string, list: string[]) {
-	let data = getStateDefault<scrollInfo>("saveScroll", { key: "", value: 0 });
-	console.log("initWebView data", data);
-	scroll.set(data.key, data.value);
-
-	let readSetting = config.get("readSetting", {});
-	let themeSetting = config.get("theme", {
-		use: 0,
-		custom: [] as Record<string, string | number>[],
-	});
-	if (themeSetting) {
-		themeSetting.custom = themeSetting.custom || [];
-	}
-	console.warn(themeSetting);
-
-	let setting = {
-		...readSetting,
-		theme: themeSetting,
-	};
-	// console.log('setting', setting);
-	await postMsg("showChapter", { title, list });
-	await postMsg("readScroll", scroll.get("catch_" + title) || 0);
-	await postMsg("setting", setting);
+async function initWebView() {
+	const readSetting = config.get('readSetting', {});
+	const theme = config.get('theme', { use: 0, custom: [] as Record<string, string | number>[] });
+	await postMsg('setting', { ...readSetting, theme });
+	if (latestPage) await postMsg('showChapter', latestPage);
 }
 
 /**
@@ -173,6 +180,9 @@ async function postMsg(type: string, data: any) {
 async function onDidDispose() {
 	// 执行这个的时候webView已经不可用
 	panel = null;
+	pageReady = false;
+	for (const resolve of pendingFlushes.values()) resolve();
+	if (mode === 'webview') await hide();
 	console.log("已关闭panel");
 }
 
@@ -208,14 +218,15 @@ type scrollInfo = {
 // : {
 // [key in string]: Function;
 // }
+/** Webview 消息处理器表，键名对应前端发送的消息类型。 */
 export let fn = {
-	chapterToggle(type: chapterToggleType) {
+	async chapterToggle(type: chapterToggleType) {
 		console.log("chapterToggle执行", type);
 		try {
 			if (type === "next") {
-				command.nextChapter();
+				await command.nextChapter();
 			} else {
-				command.prevChapter();
+				await command.prevChapter();
 			}
 		} catch (error) {
 			console.error(error);
@@ -249,14 +260,19 @@ export let fn = {
 		config.set(key, value);
 	},
 
-	/**
-	 * 保存滚动高度
-	 */
-	saveScroll(data: scrollInfo) {
-		// key之前是章名,现在改成书名,因为在一本书中切换章节没有意义保存
-		// scroll.set(data.key, data.value);
-		scroll.set(data.key, data.value);
-		setState("saveScroll", data);
+	/** Webview 完成初始化后调用；开放消息发送并补发设置与待展示章节。 */
+	async ready() {
+		pageReady = true;
+		await initWebView();
+	},
+	/** Webview 正常滚动或翻页时上报当前位置。 */
+	async savePosition(data: { sessionId: number; position: ReadingPosition }) {
+		await updatePosition(data.sessionId, data.position);
+	},
+	/** 响应 flushProgress 的最终位置上报，并结束对应的等待请求。 */
+	async flushed(data: { id: number; sessionId: number; position: ReadingPosition }) {
+		await updatePosition(data.sessionId, data.position);
+		pendingFlushes.get(data.id)?.();
 	},
 	/** 切换禅模式 */
 	toggleZenMode({ onlyNotice = false } = {}) {
@@ -282,7 +298,6 @@ export let fn = {
 		// key之前是章名,现在改成书名,因为在一本书中切换章节没有意义保存
 		// scroll.set(data.key, data.value);
 		// scroll.set(data.key, data.value);
-		// setState('saveScroll', data);
 	},
 };
 
@@ -298,7 +313,12 @@ async function onMessage<T extends MessageTypes>(e: Message<T>) {
 	console.log("收到webView message:  ", e);
 	// FIXME: 目前水平有限,解决不了这么复杂的类型推断问题,暂时先never吧
 	// 不过话说这玩意和any区别也没多大了
-	fn[e.type]?.(e.data as never as never);
+	try {
+		await fn[e.type]?.(e.data as never as never);
+	} catch (error) {
+		console.error(error);
+		vscode.window.showErrorMessage(`阅读操作失败：${String(error)}`);
+	}
 }
 
 // onMessage({ type: 'zoom', data: '1' });

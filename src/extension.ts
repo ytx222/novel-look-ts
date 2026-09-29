@@ -3,6 +3,8 @@
 import * as vscode from 'vscode';
 // 方法在index.js,导入,并集中添加
 import { init, command } from './index';
+import { hide } from './reader';
+import { dispose as onDisposeSync } from './sync';
 
 // 此方法在您的扩展被激活时被调用
 // 您的扩展是激活的第一次命令被执行
@@ -45,6 +47,7 @@ export async function activate(context: vscode.ExtensionContext) {
 }
 
 // 当你的扩展被停用时，这个方法被调用
-export function deactivate() {
-	vscode.window.showInformationMessage('拓展被停用');
+export async function deactivate() {
+	onDisposeSync();
+	await hide();
 }

@@ -7,9 +7,9 @@ import * as util from './fileUtil';
 import * as config from '../config';
 import { FileTreeItem, getDir, readBookDirTerr } from './fileUtil';
 
-import { exec } from 'child_process';
 import { closeWebView, showChapter } from '../webView';
 
+/** 扩展内置静态资源目录，阅读页会复制到扩展存储目录。 */
 const staticDir = '/static/';
 // export const targetStaticDir = '/static/2.0.7';
 export const getTargetStaticDir = () => {
@@ -17,12 +17,15 @@ export const getTargetStaticDir = () => {
 	return `/static/${context.extension.packageJSON.version}${config.env === 'dev' ? '.dev' : ''}`;
 };
 
+/** 书架和阅读页静态资源的扩展存储目录。 */
 let uri: vscode.Uri;
 
+/** 当前使用的 VS Code 文件系统接口，初始化时注入。 */
 let _fs: vscode.FileSystem;
 // /**
 //  * @type {vscode.ExtensionContext}
 //  */
+/** 扩展上下文，提供资源目录、版本号和订阅管理。 */
 let context: vscode.ExtensionContext;
 /**
  * 初始化
@@ -107,20 +110,40 @@ async function copyDir(src: vscode.Uri, dist: vscode.Uri) {
  * @param {*} url
  */
 function openExplorer(url = uri.fsPath) {
-	console.log(uri.fsPath,url);
-	// vscode.window.showErrorMessage(uri.fsPath);
-	exec('explorer.exe /e,"' + url + '"');
+	return vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(url));
 }
 
 /**
  * 打开资源管理器-webView文件所在的目录
  */
-function openWebViewDir() {
-	let url = vscode.Uri.joinPath(uri, staticDir).fsPath;
-	exec('explorer.exe /e,"' + url + '"');
+async function openWebViewDir() {
+	const folder = vscode.Uri.joinPath(uri, staticDir);
+	await _fs.createDirectory(folder);
+	return openExplorer(folder.fsPath);
 }
 
+async function importBooks() {
+	const files = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFolders: false,
+		filters: { 'TXT 电子书': ['txt'] }, openLabel: '导入书架' });
+	if (!files?.length) return;
+	let imported = 0;
+	let skipped = 0;
+	for (const source of files) {
+		if (!/\.txt$/i.test(source.path)) { skipped++; continue; }
+		const target = vscode.Uri.joinPath(uri, util.getFileName(source) + '.txt');
+		try { await _fs.copy(source, target, { overwrite: false }); imported++; }
+		catch (error) {
+			if ((error as vscode.FileSystemError).code !== 'FileExists') throw error;
+			skipped++;
+		}
+	}
+	await vscode.commands.executeCommand('novel-look.refreshFile', true);
+	vscode.window.showInformationMessage(`已导入 ${imported} 本，跳过 ${skipped} 本（同名文件保留原书，请重命名后导入）。`);
+}
+
+/** 注册到 VS Code 的文件和静态资源命令。 */
 export const command = {
+	importBooks,
 	openWebViewDir,
 	openExplorer,
 	refreshStaticFile,

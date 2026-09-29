@@ -4,7 +4,8 @@ import {
 	nextChapter,
 	postMsg,
 	prevChapter,
-	saveScroll,
+	savePosition,
+	preserveReadingPosition,
 } from "./vscodeApi.js";
 
 /**
@@ -84,7 +85,7 @@ export function scrollScreen(direction = 1, event) {
 		// behavior:'auto'
 		// behavior: 'smooth',
 	});
-	saveScroll(newH);
+	savePosition();
 }
 
 /**
@@ -198,6 +199,7 @@ export function getStyleRule(selector) {
 }
 
 window.onresize = function (e) {
+	preserveReadingPosition();
 	console.log("onresize", e);
 	//innerWidth: 1920
 	// console.log(isFullscreen());

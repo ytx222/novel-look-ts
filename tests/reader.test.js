@@ -45,22 +45,51 @@ suite('Shared reading progress', () => {
 		assert.deepStrictEqual(position(restarted.reader()), { lineOffset: 1, characterOffset: 2 });
 	});
 
-	test('comments follow the active visible editor line without modifying document content', async () => {
+	test('comments replace the first placeholder in a string or comment without modifying the document', async () => {
 		const host = createHost({ text });
 		const applied = [];
+		const source = [
+			'const outside = $novel_read_line$;',
+			'const line = "$novel_read_line$ $novel_read_line$";',
+			'// chapter: $novel_read_chapter$ $novel_read_chapter$',
+			'/* content: $novel_read_content$ */',
+		].join('\n');
+		const sourceLines = source.split('\n');
+		const lineStarts = sourceLines.reduce((starts, line, i) => {
+			starts.push((starts[i - 1] || 0) + (i ? sourceLines[i - 1].length + 1 : 0));
+			return starts;
+		}, []);
 		const editor = {
 			selection: { active: { line: 3 } }, visibleRanges: [{ start: { line: 1 }, end: { line: 8 } }],
-			document: { lineAt: line => ({ range: { end: { line, character: 12 } } }) },
+			document: {
+				languageId: 'typescript',
+				getText: () => source,
+				positionAt: offset => {
+					let line = 0;
+					while (line + 1 < lineStarts.length && lineStarts[line + 1] <= offset) line++;
+					return { line, character: offset - lineStarts[line] };
+				},
+				lineAt: line => ({ range: { end: { line, character: sourceLines[line].length } } }),
+			},
 			setDecorations: (_, options) => applied.push(options),
 		};
 		host.vscode.window.activeTextEditor = editor;
 		await host.activate();
 		await host.commands.get('novel-look.openComment')();
-		assert.strictEqual(applied.at(-1)[0].range.start.line, 3);
-		assert.ok(applied.at(-1)[0].renderOptions.after.contentText.startsWith('// 长段落'));
+		const options = applied.at(-1);
+		assert.strictEqual(options.length, 3);
+		assert.deepStrictEqual(Array.from(options, option => option.range.start.line), [1, 2, 3]);
+		assert.strictEqual(options[0].renderOptions.before.contentText, '1');
+		assert.strictEqual(options[1].renderOptions.before.contentText, '第二章 继续');
+		assert.ok(options[2].renderOptions.before.contentText.startsWith('长段落😀'));
+		assert.ok(options[2].renderOptions.before.contentText.length > 45);
+		assert.ok(!options.some(option => option.range.start.line === 0));
+		assert.strictEqual(editor.document.getText(), source);
+		await host.reader().moveLine(1);
+		assert.deepStrictEqual(position(host.reader()), { lineOffset: 1, characterOffset: 0 });
 		editor.selection.active.line = 99;
 		host.events.selection();
-		assert.strictEqual(applied.at(-1)[0].range.start.line, 1);
+		assert.deepStrictEqual(Array.from(applied.at(-1), option => option.range.start.line), [1, 2, 3]);
 		host.vscode.window.activeTextEditor = undefined;
 		host.events.editor();
 		assert.strictEqual(applied.at(-1).length, 0);
@@ -111,20 +140,6 @@ suite('Shared reading progress', () => {
 		await reader.updatePosition(reader.currentPage.sessionId, { lineOffset: NaN, characterOffset: -1 });
 		assert.deepStrictEqual(position(reader), { lineOffset: 2, characterOffset: 3 });
 		assert.deepStrictEqual(JSON.parse(JSON.stringify(reader.clampPosition([], { lineOffset: 999 }))), { lineOffset: 0, characterOffset: 0 });
-	});
-
-	test('old pixel progress is sent to Webview for one-time migration without being overwritten', async () => {
-		const host = createHost({ text });
-		host.state.set('saveScroll', { key: 'catch_第二章 继续', value: 420 });
-		await host.activate();
-		await host.open();
-		assert.strictEqual(host.opened[0].legacyScroll, 420);
-		assert.strictEqual(host.state.has('readingProgress:/books/example.txt'), false);
-		const reader = host.reader();
-		await reader.updatePosition(reader.currentPage.sessionId, { lineOffset: 1, characterOffset: 0 });
-		await host.open();
-		assert.strictEqual(host.opened.at(-1).legacyScroll, undefined);
-		assert.strictEqual(host.opened.at(-1).position.lineOffset, 1);
 	});
 
 	test('a read error preserves saved progress and does not show an empty book', async () => {

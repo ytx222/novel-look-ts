@@ -7,8 +7,9 @@ import {
 	//
 	getState,
 	setCache,
+	preserveReadingPosition,
 	cache,
-	saveScroll,
+	savePosition,
 	postMsg,
 	nextChapter,
 } from "./vscodeApi.js";
@@ -59,7 +60,8 @@ export function autoScrollScreen() {
 function scroll(v = 1) {
 	console.log("scroll");
 	// 检查更新尺寸信息,仅在初始化和重新渲染后才更新尺寸信息
-	if (lastRenderId !== renderId) {
+	if (lastRenderId !== renderId || max !== el.main.scrollHeight || h !== el.main.clientHeight) {
+		lastRenderId = renderId;
 		max = el.main.scrollHeight;
 		h = el.main.clientHeight;
 	}
@@ -69,10 +71,6 @@ function scroll(v = 1) {
 	// console.warn({ max, num, h });
 	if (num > max - h) {
 		scrollEnd();
-	} else if (num > cache.readScroll + 200) {
-		// 每200高度,保存一次当前滚动高度
-		console.warn("保存高度");
-		saveScroll(num);
 	}
 }
 function scrollEnd() {
@@ -173,7 +171,7 @@ export function scrollFunc(e, isScroll) {
 		// setTimeout(() => {
 		// 	console.log('滚轮事件-',isPageEnd());
 		// }, 50);
-		scrollEndTimer = setTimeout(saveScroll, 300);
+		scrollEndTimer = setTimeout(savePosition, 300);
 	}
 }
 
@@ -203,5 +201,6 @@ export function updateZoom(zoom) {
 
 	showZoom(toFixed(cache.setting.rootFontSize * zoom), zoom);
 
+	preserveReadingPosition();
 	updateBtn2Area();
 }
