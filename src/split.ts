@@ -1,4 +1,4 @@
-import { get } from "./config";
+import { getNovelLookSetting } from "./config";
 
 /**
  * 章节信息
@@ -47,11 +47,12 @@ function isRepeat(cur: splitChapterInfo, last: splitChapterInfo) {
 }
 
 /**
+ * 按配置的章名规则拆分整本书，返回章节在原文中的范围。
  * @param {String} s
  * @return {Array<Object>} 章节列表
  */
-export function split(s: string): splitChapterInfo[] {
-	const match = get(
+export function splitBookChapters(s: string): splitChapterInfo[] {
+	const match = getNovelLookSetting(
 		"match.chapterName",
 		"^(?:[ \\t\\r\\f\\v]*)(第[一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟万零〇\\d]*[篇节部卷][ \\t\\r\\f\\v]*.*[ \\t\\r\\f\\v]*)?第[一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟万零〇\\d]*章[^\\n\\r]*$" as string
 	);

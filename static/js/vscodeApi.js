@@ -8,8 +8,7 @@ import { getVisiblePosition, setPosition } from './position.js';
 const vscode = acquireVsCodeApi();
 
 /**
- * 一些缓存数据,也可以理解为state,会调用vscode的api进行临时缓存
- * 不能持久保存
+ * Webview 自身的临时状态；阅读进度的权威持久化由扩展端负责。
  * @type {WebviewCache}
  */
 export let cache = {
@@ -94,8 +93,9 @@ export function postMsg(type, data) {
  * @param {'next' | 'prev'} type
  */
 export const chapterToggle = type => {
-	savePosition();
 	postMsg('chapterToggle', type);
+	// 新章节从开头开始，直接重置缓存位置，避免重复计算当前布局。
+	setCache('readPosition', { lineOffset: 0, characterOffset: 0 });
 	// 清空选择
 	document.getSelection()?.empty();
 	dispatchCustomEvent('chapterToggle', { toggleType: type });

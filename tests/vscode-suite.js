@@ -19,9 +19,9 @@ exports.run = async api => {
 	await execute('openStatusBar');
 	assert.strictEqual(reader.mode, 'statusBar');
 	assert.strictEqual(reader.currentPage.position.lineOffset, restored.lineOffset);
-	const before = reader.getText();
+	const before = reader.getStatusBarText();
 	await execute('nextLine');
-	assert.notStrictEqual(reader.getText(), before);
+	assert.notStrictEqual(reader.getStatusBarText(), before);
 	console.log('PASS real status bar and next-line command');
 	const doc = await vscode.workspace.openTextDocument({ language: 'typescript', content: 'const line = "$novel_read_line$";\n// $novel_read_chapter$\n' });
 	const editor = await vscode.window.showTextDocument(doc);

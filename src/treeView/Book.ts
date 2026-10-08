@@ -1,9 +1,10 @@
 import { getFileName, readFile } from '../file/fileUtil';
-import { split } from '../split';
+import { splitBookChapters } from '../split';
 import { getExtensionUri, getStateDefault, setState, setSync } from '../util/util';
 import * as vscode from 'vscode';
 import { Chapter, ChapterGroup } from './Chapter';
 import { lastChapter } from './TreeViewProvider';
+import { createHash } from 'crypto';
 /**
  * 书
  */
@@ -21,6 +22,8 @@ export class Book extends vscode.TreeItem {
 	readList: number[] = [];
 	timer?: NodeJS.Timeout;
 	type = 'book' as const;
+	/** 同一个 Book 实例只计算一次哈希；书架刷新创建新实例后自然重新计算。 */
+	private contentHash?: Promise<string>;
 	/**
 	 * 创建一本书
 	 * @param  label 名称
@@ -29,6 +32,7 @@ export class Book extends vscode.TreeItem {
 	constructor(uri: vscode.Uri) {
 		super(getFileName(uri));
 		this.label = getFileName(uri);
+		this.contextValue = 'novelLookBookItem';
 		this.tooltip = `${this.label}`;
 		this.collapsibleState = 1; // 可展开,未展开
 		// this.description = this.version;
@@ -48,6 +52,16 @@ export class Book extends vscode.TreeItem {
 		// console.warn(this.readList);
 	}
 
+	/** 按需计算并复用 TXT 原始字节哈希；并发请求共享首次读取，失败时允许重试。 */
+	getContentHash(): Promise<string> {
+		if (this.contentHash) return this.contentHash;
+		const hash = Promise.resolve(vscode.workspace.fs.readFile(vscode.Uri.file(this.fullPath)))
+			.then(data => createHash('sha256').update(data).digest('hex'))
+			.catch(error => { this.contentHash = undefined; throw error; });
+		this.contentHash = hash;
+		return hash;
+	}
+
 	async getChildren() {
 		return await this.getChapterList();
 	}
@@ -57,7 +71,7 @@ export class Book extends vscode.TreeItem {
 		// console.log(`getChapterList==${this.label}`);
 		// console.time('获取章节内容时间');
 		await this.getContent();
-		let arr = split(this.txt);
+		let arr = splitBookChapters(this.txt);
 		//FIXME: 类型修改
 		this.chapterList = arr.map(
 			(
@@ -113,6 +127,7 @@ export class Book extends vscode.TreeItem {
 		} catch (error) {
 			console.error(error);
 			vscode.window.showInformationMessage('获取书内容失败,错误信息已打印到控制台');
+			// 让阅读入口终止本次打开，保留已保存的阅读进度。
 			throw error;
 		}
 	}

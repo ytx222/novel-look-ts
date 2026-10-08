@@ -146,6 +146,7 @@ window.addEventListener("DOMContentLoaded", function () {
 			document.body.className = `body init screenDirection-${value}`;
 			const newSetting = { ...cache.setting, screenDirection: +value };
 			setCache("setting", newSetting);
+			// 阅读方向改变后按行/字符锚点重新定位。
 			preserveReadingPosition();
 			document
 				.querySelector(".rotate-screen-items .item.on")

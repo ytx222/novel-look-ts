@@ -7,7 +7,7 @@ import {
 	setCache,
 	cache,
 	savePosition,
-	restoreReadingPosition,
+	setReadingPosition,
 	flushPosition,
 	postMsg,
 	nextChapter,
@@ -68,38 +68,16 @@ let fn = {
 
 		document.body.className = `body init screenDirection-${cache.setting.screenDirection}`;
 	},
-	/* 章节身份使用会话编号，同名章节也必须刷新。 */
+	/* 始终渲染扩展端给出的章节和位置；会话编号区分同名章节的不同打开请求。 */
 	showChapter(data) {
-		// 拦截重复的显示
-		if (data.title === (cache.showChapter && cache.showChapter.title)) {
-			return;
-		}
-		// console.warn('开始显示章节', data.title, cache, data);
-		setCache("showChapter", data);
+		setCache('showChapter', data);
 		render(data.title, data.list);
-		// 初次渲染后,renderId 是1
-		if (!isFirstRender()) {
-			setScroll(0);
-		} else {
-			updateBtn2Area();
-		}
-		renderId++;
-		setTimeout(() => {
-			dispatchCustomEvent("showChapterAfter", data);
-		}, 0);
+		setReadingPosition(data.position);
+		updateBtn2Area();
+		setTimeout(() => dispatchCustomEvent('showChapterAfter', data), 0);
 	},
-	// 只会被插件层调用
-	readScroll(data) {
-		// console.warn('readScroll', data);
-		if (!data) {
-			return;
-		}
-		// 在刚刚调用render,还没有实际渲染的时候,
-		// 滚动到超出目前的高度,是不生效的
-		// 这里只需要一个渲染后的时机,settimeout和requestAnimationFrame是差不多的
-		requestAnimationFrame(setScroll.bind(null, data));
-		saveScroll(data, false);
-	},
+	// 扩展端切章或关闭前请求回传当前可见位置。
+	flushProgress: flushPosition,
 	changeTheme,
 	// screenDirection (v) {
 	// 	// screenDirection
@@ -142,6 +120,7 @@ export function changeTheme(index) {
 }
 
 /**
+ * 把正文行写入可复用的节点；lineCount 排除旧章残留的隐藏节点。
  * @param {String} title
  * @param {Array<String>} lines
  */
@@ -150,6 +129,7 @@ function render(title, lines) {
 	el.title.innerText = title;
 	el.navTitle.innerText = title;
 	el.navTitle.title = title;
+	el.content.dataset.lineCount = lines.length;
 	let list = el.content.children;
 	el.content.style.display = "none";
 	if (list.length < lines.length) {
@@ -184,23 +164,21 @@ function addLine(num) {
 	}
 }
 window.addEventListener("DOMContentLoaded", function () {
+	// 页面隐藏时尽量补报最后一个可见位置，扩展端仍会校验章节会话编号。
+	document.addEventListener("visibilitychange", savePosition);
+	window.addEventListener("pagehide", savePosition);
 	window.addEventListener("message", function (e) {
 		let data = e.data.data;
 		let type = e.data.type;
 		console.log("子页面-message", type, data);
-		fn[type](data);
+		fn[type]?.(data);
 		// postMsg('type'+'_end')
 	});
 	/**********************************
 		  判断是否是隐藏后重新显示
 	 **********************************/
-	let data = getState();
-	if (data) {
-		console.warn("是隐藏后的", data);
-		for (var item in data) {
-			fn[item]?.(data[item]);
-		}
-	}
+	// 页面重建时由扩展发送最新进度，避免旧的 Webview 缓存覆盖其他模式的阅读位置。
+	postMsg('ready');
 
 	/*********************************
 		换章和其他需要和拓展交互的功能
@@ -245,7 +223,7 @@ window.addEventListener("DOMContentLoaded", function () {
 							requestAnimationFrame(fn);
 						} else {
 							console.log("动画完成,时间", Date.now() - t);
-							saveScroll();
+							savePosition();
 						}
 					};
 					fn();
@@ -289,6 +267,7 @@ window.addEventListener("DOMContentLoaded", function () {
 	 */
 	let scrollTimer;
 	el.main.addEventListener("scroll", () => {
+		savePosition();
 		clearTimeout(scrollTimer);
 		scrollTimer = setTimeout(scrollAntiShake, 50);
 	});

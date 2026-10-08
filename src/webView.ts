@@ -8,9 +8,9 @@ import {
 	sleep,
 	formatTime,
 } from "./util/util";
-import { command } from "./treeView/TreeViewProvider";
+import { treeViewCommands } from "./treeView/TreeViewProvider";
 import { getTargetStaticDir } from "./file/file";
-import { ReaderPage, ReadingPosition, updatePosition, mode, hide } from "./reader";
+import { ReaderPage, ReadingPosition, updateReadingPosition, mode, hideReader } from "./reader";
 
 /** 面板尚未 ready 时暂存的最后一个阅读页面，ready 后由 initWebView 展示。 */
 let latestPage: ReaderPage | undefined;
@@ -48,9 +48,7 @@ function updateTitle() {
 	clearInterval(titleTimer);
 }
 
-/**
- * 显示某一章
- */
+/** 展示章节；面板尚未 ready 时只保存最新快照，待页面初始化后发送。 */
 export async function showChapter(data: ReaderPage) {
 	latestPage = data;
 	if (!panel) {
@@ -61,7 +59,7 @@ export async function showChapter(data: ReaderPage) {
 	if (pageReady) await postMsg('showChapter', data);
 }
 
-/** 切换展示模式前，让仍然存活的页面上报第一个可见行及其行内偏移。 */
+/** 切章、切模式或关闭前，请存活的页面上报最终位置；最多等待 250 毫秒。 */
 export async function flushProgress() {
 	if (!panel || !pageReady) return;
 	const id = ++flushId;
@@ -79,12 +77,10 @@ export async function flushProgress() {
 	});
 }
 
-/**
- * 创建
- */
+/** 创建阅读面板并注册消息、关闭事件；页面 ready 后再发送待展示章节。 */
 export async function createWebView() {
-	const { getContent } = await import("./index");
-	content = getContent();
+	const { getExtensionContext } = await import("./index");
+	content = getExtensionContext();
 	// 存储panel相关文件的目录
 	let uri = vscode.Uri.joinPath(
 		content.globalStorageUri,
@@ -122,10 +118,10 @@ export async function createWebView() {
 	// 此方法结束后会继续执行showChapter
 	webview.cspSource;
 }
-// 初始化样式设置
+/** 页面 ready 后发送阅读设置和最后一个待展示章节。 */
 async function initWebView() {
-	const readSetting = config.get('readSetting', {});
-	const theme = config.get('theme', { use: 0, custom: [] as Record<string, string | number>[] });
+	const readSetting = config.getNovelLookSetting('readSetting', {});
+	const theme = config.getNovelLookSetting('theme', { use: 0, custom: [] as Record<string, string | number>[] });
 	await postMsg('setting', { ...readSetting, theme });
 	if (latestPage) await postMsg('showChapter', latestPage);
 }
@@ -174,15 +170,13 @@ async function postMsg(type: string, data: any) {
 		console.error(error);
 	}
 }
-/**************************************
-			接收消息,以及处理
-***************************************/
+/** 面板被用户关闭时结束挂起的 flush，并收起 Webview 阅读模式。 */
 async function onDidDispose() {
 	// 执行这个的时候webView已经不可用
 	panel = null;
 	pageReady = false;
 	for (const resolve of pendingFlushes.values()) resolve();
-	if (mode === 'webview') await hide();
+	if (mode === 'webview') await hideReader();
 	console.log("已关闭panel");
 }
 
@@ -193,7 +187,7 @@ type chapterToggleType = "next" | "prev";
 /**
  * 对于webView消息的响应函数
  */
-// let fn = new Map<string, Function>([
+// let webViewMessageHandlers = new Map<string, Function>([
 // 	[
 // 		'chapterToggle',
 // 		function chapterToggle(type: chapterToggleType) {
@@ -219,25 +213,26 @@ type scrollInfo = {
 // [key in string]: Function;
 // }
 /** Webview 消息处理器表，键名对应前端发送的消息类型。 */
-export let fn = {
+export let webViewMessageHandlers = {
+	/** 根据页面请求切换章节；等待旧进度完成保存。 */
 	async chapterToggle(type: chapterToggleType) {
 		console.log("chapterToggle执行", type);
 		try {
 			if (type === "next") {
-				await command.nextChapter();
+				await treeViewCommands.nextChapter();
 			} else {
-				await command.prevChapter();
+				await treeViewCommands.prevChapter();
 			}
 		} catch (error) {
 			console.error(error);
 			console.log(type + "Chapter");
-			console.log(command);
-			// console.log(command[type + 'Chapter']);
+			console.log(treeViewCommands);
+			// console.log(treeViewCommands[type + 'Chapter']);
 			vscode.window.showInformationMessage(`切换章节操作${type}不存在`);
 		}
 	},
 	zoom(v: number) {
-		config.set("readSetting.zoom", v);
+		config.setNovelLookSetting("readSetting.zoom", v);
 	},
 	/**
 	 * 更新阅读设置
@@ -255,9 +250,9 @@ export let fn = {
 	) {
 		console.log("updateReadSetting", { key, value });
 
-		// let readSetting = config.get('readSetting', {});
+		// let readSetting = config.getNovelLookSetting('readSetting', {});
 		// let newSetting = Object.assign(readSetting, setting);
-		config.set(key, value);
+		config.setNovelLookSetting(key, value);
 	},
 
 	/** Webview 完成初始化后调用；开放消息发送并补发设置与待展示章节。 */
@@ -267,11 +262,11 @@ export let fn = {
 	},
 	/** Webview 正常滚动或翻页时上报当前位置。 */
 	async savePosition(data: { sessionId: number; position: ReadingPosition }) {
-		await updatePosition(data.sessionId, data.position);
+		await updateReadingPosition(data.sessionId, data.position);
 	},
 	/** 响应 flushProgress 的最终位置上报，并结束对应的等待请求。 */
 	async flushed(data: { id: number; sessionId: number; position: ReadingPosition }) {
-		await updatePosition(data.sessionId, data.position);
+		await updateReadingPosition(data.sessionId, data.position);
 		pendingFlushes.get(data.id)?.();
 	},
 	/** 切换禅模式 */
@@ -289,7 +284,7 @@ export let fn = {
 	 * 更改使用的主题
 	 */
 	changeUseTheme(data: number) {
-		config.set("theme.use", data);
+		config.setNovelLookSetting("theme.use", data);
 	},
 	/**
 	 * 编辑主题
@@ -301,20 +296,21 @@ export let fn = {
 	},
 };
 
-type MessageHandle = typeof fn;
+type MessageHandle = typeof webViewMessageHandlers;
 
 export type MessageTypes = keyof MessageHandle;
 type Message<T extends MessageTypes> = {
 	type: T;
 	data: Parameters<MessageHandle[T]>[0];
 };
+/** 将 Webview 消息分发给对应处理器，并统一报告阅读操作错误。 */
 async function onMessage<T extends MessageTypes>(e: Message<T>) {
 	// TODO: 日志
 	console.log("收到webView message:  ", e);
 	// FIXME: 目前水平有限,解决不了这么复杂的类型推断问题,暂时先never吧
 	// 不过话说这玩意和any区别也没多大了
 	try {
-		await fn[e.type]?.(e.data as never as never);
+		await webViewMessageHandlers[e.type]?.(e.data as never as never);
 	} catch (error) {
 		console.error(error);
 		vscode.window.showErrorMessage(`阅读操作失败：${String(error)}`);
@@ -323,6 +319,7 @@ async function onMessage<T extends MessageTypes>(e: Message<T>) {
 
 // onMessage({ type: 'zoom', data: '1' });
 
+/** 主动销毁阅读面板，供阅读模式切换和关闭流程调用。 (没有初始化则不销毁,随便调用) */
 export async function closeWebView() {
 	if (panel) {
 		panel.dispose();

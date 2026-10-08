@@ -165,8 +165,7 @@ export function scrollFunc(e, isScroll) {
 			e.preventDefault();
 			e.stopPropagation();
 		}
-		// 记录当前滚动高度,并存储
-		// 这里的防抖,其实可以,但是没有太大的必要,因为性能损耗应该也没多少
+		// 滚轮停止后记录当前可见行和字符偏移，避免每个滚轮事件都重复测量布局。
 		clearTimeout(scrollEndTimer);
 		// setTimeout(() => {
 		// 	console.log('滚轮事件-',isPageEnd());
@@ -177,6 +176,7 @@ export function scrollFunc(e, isScroll) {
 
 let zoomSaveTimer;
 
+/** 更新缩放比例后按行/字符锚点重新定位，避免布局变化使阅读位置漂移。 */
 export function updateZoom(zoom) {
 	zoom = toFixed(zoom);
 	// 判断值是否合法

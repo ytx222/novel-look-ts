@@ -2,11 +2,12 @@ import * as vscode from 'vscode';
 /** 扩展上下文，统一提供全局状态、扩展目录和跨模块存储。 */
 let content: vscode.ExtensionContext;
 
-export function init(_content: vscode.ExtensionContext): void {
+/** 保存扩展上下文，供全局状态读写和资源路径函数复用。 */
+export function setExtensionContext(_content: vscode.ExtensionContext): void {
 	content = _content;
 }
 /**
- * 设置存储数据
+ * 写入扩展全局状态，并返回写入结果供阅读进度持久化流程等待。
  * @param {String} key 键
  * @param {Object} value 默认值
  */
@@ -46,7 +47,8 @@ export function getExtensionUri(): vscode.Uri {
 	return content.extensionUri;
 }
 
-export function fn<T>(this: T, ...args: T[]): Promise<{ this: T; args: T[] }> {
+/** 延迟返回调用上下文和参数，供需要异步调度的调用方使用。 */
+export function resolveContextAfterDelay<T>(this: T, ...args: T[]): Promise<{ this: T; args: T[] }> {
 	return new Promise<{ this: T; args: T[] }>((resolve, reject) => {
 		setTimeout(() => {
 			resolve({ this: this, args });

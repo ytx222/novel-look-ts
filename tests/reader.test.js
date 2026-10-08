@@ -14,14 +14,14 @@ suite('Shared reading progress', () => {
 		const reader = host.reader();
 		let result = '';
 		while (reader.currentPage.position.lineOffset === 0) {
-			const chunk = reader.getText();
+			const chunk = reader.getStatusBarText();
 			assert.ok(Array.from(chunk).length <= 45);
 			assert.ok(!/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(chunk));
 			result += chunk;
 			await reader.moveLine(1);
 		}
 		assert.strictEqual(result, '长段落😀'.repeat(32));
-		assert.strictEqual(reader.getText(), '下一个正文行');
+		assert.strictEqual(reader.getStatusBarText(), '下一个正文行');
 		assert.strictEqual(host.state.get('lastOpenChapter').lineOffset, 1);
 		assert.strictEqual(host.state.get('lastOpenChapter').version, 1);
 	});
@@ -31,12 +31,13 @@ suite('Shared reading progress', () => {
 		await host.activate();
 		await host.open();
 		const reader = host.reader();
-		await reader.updatePosition(reader.currentPage.sessionId, { lineOffset: 1, characterOffset: 2 });
+		await reader.updateReadingPosition(reader.currentPage.sessionId, { lineOffset: 1, characterOffset: 2 });
 		await host.commands.get('novel-look.openStatusBar')();
 		assert.deepStrictEqual(position(reader), { lineOffset: 1, characterOffset: 2 });
-		assert.strictEqual(reader.getText(), '个正文行');
+		assert.strictEqual(reader.getStatusBarText(), '个正文行');
 		await host.commands.get('novel-look.openComment')();
 		assert.deepStrictEqual(position(reader), { lineOffset: 1, characterOffset: 2 });
+		assert.ok(host.statusItems[0].tooltip.includes('下一个正文行'));
 		await host.commands.get('novel-look.hideReader')();
 		assert.ok(host.statusItems.every(item => !item.visible));
 		const restarted = createHost({ text, state: host.state });
@@ -75,14 +76,18 @@ suite('Shared reading progress', () => {
 		};
 		host.vscode.window.activeTextEditor = editor;
 		await host.activate();
+		await host.open();
+		const reader = host.reader();
+		await reader.updateReadingPosition(reader.currentPage.sessionId, { lineOffset: 0, characterOffset: 5 });
 		await host.commands.get('novel-look.openComment')();
 		const options = applied.at(-1);
 		assert.strictEqual(options.length, 3);
 		assert.deepStrictEqual(Array.from(options, option => option.range.start.line), [1, 2, 3]);
 		assert.strictEqual(options[0].renderOptions.before.contentText, '1');
 		assert.strictEqual(options[1].renderOptions.before.contentText, '第二章 继续');
-		assert.ok(options[2].renderOptions.before.contentText.startsWith('长段落😀'));
+		assert.strictEqual(options[2].renderOptions.before.contentText, '长段落😀'.repeat(32));
 		assert.ok(options[2].renderOptions.before.contentText.length > 45);
+		assert.ok(host.statusItems[0].tooltip.includes('长段落😀'.repeat(32)));
 		assert.ok(!options.some(option => option.range.start.line === 0));
 		assert.strictEqual(editor.document.getText(), source);
 		await host.reader().moveLine(1);
@@ -94,7 +99,7 @@ suite('Shared reading progress', () => {
 		host.events.editor();
 		assert.strictEqual(applied.at(-1).length, 0);
 		assert.ok(host.statusItems[0].text.includes('请打开文本编辑器'));
-		await host.reader().hide();
+		await host.reader().hideReader();
 		assert.ok(host.statusItems.every(item => !item.visible));
 	});
 
@@ -105,11 +110,11 @@ suite('Shared reading progress', () => {
 		const reader = host.reader();
 		const oldSession = reader.currentPage.sessionId;
 		await reader.moveChapter(1);
-		await reader.updatePosition(oldSession, { lineOffset: 12, characterOffset: 0 });
+		await reader.updateReadingPosition(oldSession, { lineOffset: 12, characterOffset: 0 });
 		assert.deepStrictEqual(position(reader), { lineOffset: 0, characterOffset: 0 });
 		const session = reader.currentPage.sessionId;
-		await reader.hide();
-		await reader.updatePosition(session, { lineOffset: 8, characterOffset: 0 });
+		await reader.hideReader();
+		await reader.updateReadingPosition(session, { lineOffset: 8, characterOffset: 0 });
 		assert.strictEqual(host.state.get('lastOpenChapter').title, '第三章 之后');
 		assert.strictEqual(host.state.get('lastOpenChapter').lineOffset, 0);
 	});
@@ -121,12 +126,12 @@ suite('Shared reading progress', () => {
 		const reader = host.reader();
 		await reader.moveLine(-1);
 		assert.strictEqual(reader.currentPage.title, '第一章 开始');
-		assert.strictEqual(reader.getText(), '开篇正文');
+		assert.strictEqual(reader.getStatusBarText(), '开篇正文');
 		await reader.moveLine(1);
 		assert.strictEqual(reader.currentPage.title, '第二章 继续');
 		await reader.moveChapter(1);
 		await reader.moveLine(1);
-		assert.strictEqual(reader.getText(), '新的正文');
+		assert.strictEqual(reader.getStatusBarText(), '新的正文');
 		assert.ok(host.messages.includes('已经是最后一章'));
 	});
 
@@ -135,11 +140,11 @@ suite('Shared reading progress', () => {
 		await host.activate();
 		await host.open();
 		const reader = host.reader();
-		await reader.updatePosition(reader.currentPage.sessionId, { lineOffset: 999, characterOffset: 999 });
+		await reader.updateReadingPosition(reader.currentPage.sessionId, { lineOffset: 999, characterOffset: 999 });
 		assert.deepStrictEqual(position(reader), { lineOffset: 2, characterOffset: 3 });
-		await reader.updatePosition(reader.currentPage.sessionId, { lineOffset: NaN, characterOffset: -1 });
+		await reader.updateReadingPosition(reader.currentPage.sessionId, { lineOffset: NaN, characterOffset: -1 });
 		assert.deepStrictEqual(position(reader), { lineOffset: 2, characterOffset: 3 });
-		assert.deepStrictEqual(JSON.parse(JSON.stringify(reader.clampPosition([], { lineOffset: 999 }))), { lineOffset: 0, characterOffset: 0 });
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(reader.clampReadingPosition([], { lineOffset: 999 }))), { lineOffset: 0, characterOffset: 0 });
 	});
 
 	test('a read error preserves saved progress and does not show an empty book', async () => {

@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
 import * as file from "../file/file";
-import { split } from "../split";
-import * as webView from "../webView";
+import { splitBookChapters } from "../split";
 import { FileTreeItem, getFileName } from "../file/fileUtil";
 import {
 	getState,
@@ -23,17 +22,19 @@ type TreeItem = BookDir | Book | Chapter | ChapterGroup;
 /** 最近一次打开的章节，用于书架排序和快捷键恢复。 */
 export let lastChapter: LastChapterData;
 
+/** 构造书架树，并把嵌套目录中的书一并登记到路径索引。 */
 export const parseTree = (arr: FileTreeItem[], map?: Map<string, Book>) => {
 	let res = arr.map((item) => {
 		if (item.type === vscode.FileType.Directory) {
 			// 递归收集子目录内的书,保证 bookMap 包含所有层级的书
 			// (否则最近阅读的书如果在子目录内, openWebView 时会找不到)
 			map && parseTree(item.child || [], map);
-			return new BookDir(item);
+			return new BookDir(item, map);
 		}
 		// 如果是
-		map && map.set(item.item.fsPath, new Book(item.item));
-		return new Book(item.item);
+		const book = map?.get(item.item.fsPath) || new Book(item.item);
+		map?.set(item.item.fsPath, book);
+		return book;
 	});
 	// BookDir排序在最前面,剩余的按照默认排序
 	res.sort((a, b) => {
@@ -63,10 +64,11 @@ export class Bookrack implements vscode.TreeDataProvider<TreeItem> {
 	 * @param arr 书的地址列表
 	 */
 	constructor(arr: FileTreeItem[]) {
-		this.init(arr);
+		this.rebuildBookTree(arr);
 	}
 
-	init(arr: FileTreeItem[]) {
+	/** 重新建立书架树及完整路径索引，供最近阅读章节直接定位。 */
+	rebuildBookTree(arr: FileTreeItem[]) {
 		// 初始化之前阅读的书
 		lastChapter = getState<LastChapterData>("lastOpenChapter")!;
 		// 初始化数据
@@ -99,7 +101,7 @@ export class Bookrack implements vscode.TreeDataProvider<TreeItem> {
 	 *
 	 */
 	refresh(arr: FileTreeItem[]): void {
-		this.init(arr);
+		this.rebuildBookTree(arr);
 		//FIXME: 这里目前使用了最简单的方法,即完全重新初始化,这样毕竟干净,但是更消耗性能,
 		// let arr = uris.map(e => e.fsPath);
 		// // console.warn('执行刷新', arr);
@@ -162,12 +164,13 @@ export class Bookrack implements vscode.TreeDataProvider<TreeItem> {
 	}
 }
 
+/** 点击书架章节时先拉取云端进度，再打开选中的章节。 */
 async function showChapter(e: TreeItem | null | undefined): Promise<void> {
 	//是对章执行的命令
 	if (e && e instanceof Chapter) {
 		// console.log("showChapter---执行");
 		// 打开章节
-		await reader.prepareOpen();
+		await reader.syncBeforeOpen(e.book);
 		await e.openThis();
 	} else if (e && e instanceof Book) {
 		// 对书执行
@@ -178,26 +181,29 @@ async function showChapter(e: TreeItem | null | undefined): Promise<void> {
 		);
 	}
 }
+/** 交给共享阅读器切换到下一章。 */
 export async function nextChapter() {
 	console.warn("nextChapter=========");
 	// 对一个章节进行下一章命令时,会记录当前章节已读
 	await reader.moveChapter(1);
 }
+/** 交给共享阅读器切换到上一章。 */
 export async function prevChapter() {
 	console.warn("prevChapter=========");
 	await reader.moveChapter(-1);
 }
+/** 兼容原有关闭命令，同时执行阅读器的进度保存和收尾同步。 */
 async function closeWebView() {
-	await reader.hide();
+	await reader.hideReader();
 }
-/**
- * 关闭后重新打开webview
- * 如果有缓存的(本次拓展启动后有打开章节),则直接打开
- * 如果没有,则尝试读取存储的记录
- */
-async function openWebView() {
-	if (curChapter) {
-		await curChapter.openThis();
+/** 打开指定阅读模式；先同步进度，再按最近记录恢复章节。 */
+async function openReader(mode: reader.ReaderMode) {
+	// 快捷入口以本机最近阅读的书为目标，不让远端其他书改变本次打开对象。
+	const local = getState<LastChapterData>('lastOpenChapter');
+	await reader.syncBeforeOpen(bookrack.bookMap.get(local?.fullPath || '') || curChapter?.book);
+	const saved = getState<LastChapterData>('lastOpenChapter');
+	if (curChapter && (!saved || (saved.fullPath === curChapter.book.fullPath && saved.i === curChapter.i))) {
+		await curChapter.openThis(mode);
 	} else {
 		// 读取缓存中的
 		vscode.window.showInformationMessage(`正在打开`);
@@ -211,7 +217,7 @@ async function openWebView() {
 			let chapter = ChapterList[lastChapter!.i];
 			// 判断章节是否正确(不一定有必要,但是保险起见)
 			if (chapter && chapter.label === lastChapter!.title) {
-				chapter.openThis();
+				await chapter.openThis(mode);
 				return;
 			}
 			vscode.window.showInformationMessage(`未找到对应的章节`);
@@ -221,13 +227,34 @@ async function openWebView() {
 	}
 }
 
+/** 在 Webview 中继续阅读。 */
+async function openWebView() {
+	await openReader('webview');
+}
+/** 在状态栏中继续阅读。 */
+async function openStatusBar() {
+	await openReader('statusBar');
+}
+/** 在编辑器注释占位符中继续阅读。 */
+async function openComment() {
+	await openReader('comment');
+}
+/** 根据当前可见状态关闭或恢复上次使用的阅读模式。 */
+async function toggleReader() {
+	if (reader.visible) await reader.hideReader();
+	else await openReader(reader.mode);
+}
+
 /*
 	对于treeView的
 */
 
+/** VS Code 书架视图实例，创建后复用。 */
 let treeView: vscode.TreeView<Bookrack>;
+/** 书架数据提供者，维护书籍树和刷新操作。 */
 let bookrack: Bookrack;
 
+/** 初始化书架视图一次，后续刷新复用同一个提供者。 */
 export async function createTreeView() {
 	if (treeView) return;
 	let fileList = await file.getBookList();
@@ -239,6 +266,7 @@ export async function createTreeView() {
 		treeDataProvider: bookrack,
 	});
 }
+/** 重新扫描书籍并刷新树视图；自动同步时可关闭完成提示。 */
 async function refreshFile(isNotMsg = false) {
 	// console.log("执行刷新");
 	let list = await file.getBookList();
@@ -270,12 +298,20 @@ async function clearReadChapter(e: vscode.TreeItem): Promise<void> {
 	}
 }
 
-export const command = {
+/** 注册到 VS Code 的书架、阅读模式和章节导航命令。 */
+export const treeViewCommands = {
 	showChapter,
 	nextChapter,
 	prevChapter,
 	closeWebView,
 	openWebView,
+	openStatusBar,
+	openComment,
+	toggleReader,
+	hideReader: reader.hideReader,
+	nextLine: () => reader.moveLine(1),
+	prevLine: () => reader.moveLine(-1),
+	selectReadingChapter: reader.selectChapter,
 	refreshFile, // 刷新treeView显示
 	showReadChapter,
 	hideReadChapter,

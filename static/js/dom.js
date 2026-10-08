@@ -64,7 +64,7 @@ export function isPageEnd(curScroll = getScroll()) {
 }
 
 /**
- * 上下翻页(一个屏幕)
+ * 上下翻页一个屏幕，并保存翻页后的可见行和字符位置。
  * @param {Number} direction 方向 1下 -1上
  * @param {Event} event  用来阻止默认行为
  */
@@ -199,6 +199,7 @@ export function getStyleRule(selector) {
 }
 
 window.onresize = function (e) {
+	// 窗口尺寸改变可能重新折行，保留当前行内的阅读锚点。
 	preserveReadingPosition();
 	console.log("onresize", e);
 	//innerWidth: 1920

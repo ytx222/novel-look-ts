@@ -7,6 +7,7 @@ const { createHash } = require('crypto');
 const { createHost } = require('./startup.test');
 const { WebDavClient, validateEndpoint, directoryParts } = require('../out/sync/webdav');
 const digest = data => createHash('sha256').update(data).digest('hex');
+const progressKey = (name, data) => digest(name + '\0' + digest(data));
 const text = '第一章 开始\n开篇正文\n第二章 继续\n' + '后续正文：'.repeat(60) + '\n第三章 最后\n结尾正文\n';
 const maxBytes = 1024 * 1024;
 
@@ -15,7 +16,10 @@ suite('WebDAV book and progress sync', function () {
 	this.timeout(10000);
 	let root, server, url, files, directories, requests, revision, intercept, hosts, clients;
 	const store = (resource, data) => files.set(resource, { data: Buffer.from(data), etag: '"' + (++revision) + '"' });
-	const manifest = () => JSON.parse(files.get('/dav/novel-look/library.json').data);
+	const progressPath = '/dav/novel-look/progress/reading-progress.json';
+	const bookPath = name => `/dav/novel-look/books/${name.split('/').map(encodeURIComponent).join('/')}`;
+	const readingProgress = () => JSON.parse(files.get(progressPath).data);
+	const remoteProgress = (name, data) => readingProgress().entries[progressKey(name, data)]?.progress;
 	const client = (options = {}) => {
 		const dav = new WebDavClient(url, options.directory || 'novel-look', 'fixture-user', options.password || 'fixture-password', options.timeout || 500);
 		clients.push(dav);
@@ -54,7 +58,18 @@ suite('WebDAV book and progress sync', function () {
 			}),
 		});
 		await host.activate();
-		host.sync = (dav = client(), limit = maxBytes) => host.loadModule('sync/library').syncLibrary(dav, host.context, limit);
+		host.book = filename => new (host.loadModule('treeView/Book').Book)(host.vscode.Uri.file(path.join(dir, filename)));
+		host.syncProgress = (filename, dav = client(), options = {}) => host.loadModule('sync/progress').syncReadingProgress(dav, host.context, host.book(filename), options);
+		host.upload = (filename, dav = client(), limit = maxBytes, type = 'book') => host.loadModule('sync/library').uploadBookItem(
+			dav, host.context, { fullPath: path.join(dir, filename), type }, limit);
+		host.download = (filename, dav = client(), limit = maxBytes, type = 'book') => host.loadModule('sync/library').downloadBookItem(
+			dav, host.context, { fullPath: path.join(dir, filename), type }, limit);
+		host.sync = async (dav = client()) => {
+			const last = host.state.get('lastOpenChapter');
+			const reading = last && last.fullPath.startsWith(dir + path.sep)
+				? await host.syncProgress(path.relative(dir, last.fullPath), dav) : { progress: 0 };
+			return { progress: reading.progress };
+		};
 		hosts.push(host);
 		return host;
 	}
@@ -78,7 +93,16 @@ suite('WebDAV book and progress sync', function () {
 				res.writeHead(401); res.end('fixture-password must never appear in an error'); return;
 			}
 			if (intercept && await intercept(request, res)) return;
-			if (req.method === 'PROPFIND') { res.writeHead(207); res.end('<multistatus/>'); return; }
+			if (req.method === 'PROPFIND') {
+				if (req.headers.depth !== '1') { res.writeHead(207); res.end('<multistatus/>'); return; }
+				const prefix = req.url.replace(/\/+$/, '') + '/';
+				if (!directories.has(prefix)) { res.writeHead(404); res.end(); return; }
+				const children = [prefix, ...[...directories].filter(name => name.startsWith(prefix) && name !== prefix && !name.slice(prefix.length).replace(/\/$/, '').includes('/')),
+					...[...files.keys()].filter(name => name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))];
+				res.writeHead(207, { 'Content-Type': 'application/xml' });
+				res.end('<d:multistatus xmlns:d="DAV:">' + children.map(name => `<d:response><d:href>${name.replace(/&/g, '&amp;')}</d:href><d:propstat><d:prop><d:resourcetype>${directories.has(name) ? '<d:collection/>' : ''}</d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`).join('') + '</d:multistatus>');
+				return;
+			}
 			if (req.method === 'MKCOL') {
 				const parent = req.url.slice(0, req.url.slice(0, -1).lastIndexOf('/') + 1);
 				const status = directories.has(req.url) ? 405 : directories.has(parent) ? 201 : 409;
@@ -86,7 +110,7 @@ suite('WebDAV book and progress sync', function () {
 				res.writeHead(status); res.end(); return;
 			}
 			const existing = files.get(req.url);
-			if (req.method === 'GET') { res.writeHead(existing ? 200 : 404, existing ? { ETag: existing.etag } : {}); res.end(existing?.data); return; }
+			if (req.method === 'GET' || req.method === 'HEAD') { res.writeHead(existing ? 200 : 404, existing ? { ETag: existing.etag } : {}); res.end(req.method === 'GET' ? existing?.data : undefined); return; }
 			if (req.method === 'PUT') {
 				if ((req.headers['if-none-match'] === '*' && existing) || (req.headers['if-match'] && req.headers['if-match'] !== existing?.etag)) {
 					res.writeHead(412); res.end(); return;
@@ -99,7 +123,7 @@ suite('WebDAV book and progress sync', function () {
 		url = `http://127.0.0.1:${server.address().port}/dav/`;
 	});
 	teardown(async () => {
-		for (const host of hosts) host.loadModule('sync').dispose();
+		for (const host of hosts) host.loadModule('sync').disposeSync();
 		for (const dav of clients) dav.dispose();
 		server.closeAllConnections?.();
 		await new Promise(resolve => server.close(resolve));
@@ -109,14 +133,19 @@ suite('WebDAV book and progress sync', function () {
 	test('two devices share identical TXT bytes and portable progress; newer rewind wins', async () => {
 		const a = await device('mac', { '分组/example.txt': text });
 		progress(a, '分组/example.txt', 100, 30);
-		const first = await a.sync();
+		const first = await a.upload('分组', client(), maxBytes, 'dir');
+		await a.sync();
 		assert.strictEqual(first.uploaded, 1);
-		const id = digest(text);
-		assert.strictEqual(manifest().lastRead.bookId, id);
-		assert.ok(!JSON.stringify(manifest()).includes(root));
+		assert.ok(directories.has('/dav/novel-look/books/'));
+		assert.ok(directories.has('/dav/novel-look/progress/'));
+		assert.deepStrictEqual([...files.keys()].sort(), [bookPath('分组/example.txt'), progressPath].sort());
+		assert.deepStrictEqual(files.get(bookPath('分组/example.txt')).data, Buffer.from(text));
+		assert.ok(directories.has('/dav/novel-look/books/' + encodeURIComponent('分组') + '/'));
+		assert.strictEqual(readingProgress().lastRead.key, progressKey('example.txt', text));
+		assert.ok(!JSON.stringify(readingProgress()).includes(root));
 		const b = await device('windows', { '分组/example.txt': text });
 		const beforeBookReads = requests.filter(r => r.method === 'GET' && r.url.includes('/books/')).length;
-		assert.strictEqual((await b.sync()).downloaded, 0);
+		await b.sync();
 		assert.strictEqual(requests.filter(r => r.method === 'GET' && r.url.includes('/books/')).length, beforeBookReads);
 		const downloaded = progress(b, '分组/example.txt', 200, 5);
 		assert.strictEqual(downloaded.characterOffset, 5);
@@ -128,30 +157,211 @@ suite('WebDAV book and progress sync', function () {
 		assert.strictEqual(requests.filter(r => r.method === 'PUT').length, count);
 	});
 
-	test('same content with different paths is one book; same name with different content is preserved', async () => {
-		const a = await device('a', { 'example.txt': text, 'nested/renamed.txt': text });
-		const b = await device('b', { 'example.txt': text + 'different bytes' });
-		await a.sync(); await b.sync(); await a.sync();
-		assert.strictEqual(Object.keys(manifest().books).length, 2);
-		assert.strictEqual(await fs.readFile(path.join(b.context.globalStorageUri.fsPath, 'example.txt'), 'utf8'), text + 'different bytes');
-		assert.strictEqual(await fs.readFile(path.join(a.context.globalStorageUri.fsPath, 'example.txt'), 'utf8'), text);
-		assert.strictEqual(requests.filter(r => r.method === 'PUT' && r.url.includes('/books/')).length, 2);
+	test('progress matches exact filename and hash across directories without uploading TXT', async () => {
+		const source = await device('progress-source', { 'first/example.txt': text });
+		progress(source, 'first/example.txt', 100, 30);
+		await source.syncProgress('first/example.txt');
+		assert.strictEqual(remoteProgress('example.txt', text).characterOffset, 30);
+		assert.strictEqual(Object.keys(readingProgress().entries).length, 1);
+		assert.strictEqual(files.has('/dav/novel-look/library.json'), false);
+		assert.strictEqual(directories.has('/dav/novel-look/books/'), false);
+		assert.ok(!requests.some(r => r.url.includes('/books/')));
+
+		const target = await device('progress-target', {
+			'second/example.txt': text,
+			'renamed.txt': text,
+			'different/example.txt': text + ' changed',
+		});
+		const pull = filename => target.syncProgress(filename, client(), { pullOnly: true });
+		await pull('second/example.txt');
+		assert.strictEqual(target.state.get('readingProgress:' + path.join(target.context.globalStorageUri.fsPath, 'second/example.txt')).characterOffset, 30);
+		await pull('renamed.txt');
+		await pull('different/example.txt');
+		assert.strictEqual(target.state.get('readingProgress:' + path.join(target.context.globalStorageUri.fsPath, 'renamed.txt')), undefined);
+		assert.strictEqual(target.state.get('readingProgress:' + path.join(target.context.globalStorageUri.fsPath, 'different/example.txt')), undefined);
 	});
 
-	test('a new local hash requires confirmation before upload, then uploads after approval', async () => {
-		const bookText = text + '\nconfirmation-only-book';
-		const a = await device('confirm', { 'confirm.txt': bookText });
-		a.vscode.window.showWarningMessage = async () => '跳过';
-		const writesBefore = requests.filter(r => r.method === 'MKCOL' || r.method === 'PUT').length;
-		const skipped = await a.sync();
-		assert.strictEqual(skipped.uploaded, 0);
-		assert.strictEqual(skipped.awaitingConfirmation, 1);
-		assert.strictEqual(requests.filter(r => r.method === 'MKCOL' || r.method === 'PUT').length, writesBefore);
-		assert.ok(!files.get('/dav/novel-look/library.json')?.data.toString().includes(digest(bookText)));
-		a.vscode.window.showWarningMessage = async () => '上传';
-		const uploaded = await a.sync();
-		assert.strictEqual(uploaded.uploaded, 1);
-		assert.ok(manifest().books[digest(bookText)]);
+	test('progress uses only the selected Book and writes under the progress directory', async () => {
+		const a = await device('single-book', { 'one.txt': text, 'two.txt': text + 'other' });
+		progress(a, 'one.txt', 100, 30);
+		const readFiles = [];
+		const readFile = a.workspaceFs.readFile;
+		a.workspaceFs.readFile = async uri => { readFiles.push(uri.fsPath); return readFile(uri); };
+		a.workspaceFs.readDirectory = async () => { throw new Error('progress must not scan the bookcase'); };
+		await a.syncProgress('one.txt');
+		assert.deepStrictEqual(readFiles, [path.join(a.context.globalStorageUri.fsPath, 'one.txt')]);
+		assert.deepStrictEqual([...files.keys()], [progressPath]);
+		assert.ok(directories.has('/dav/novel-look/progress/'));
+		assert.ok(!directories.has('/dav/novel-look/books/'));
+	});
+
+	test('a changed TXT at the same local path does not inherit its old hash progress', async () => {
+		const a = await device('changed-content', { 'example.txt': text });
+		const old = progress(a, 'example.txt', 100, 30);
+		a.state.set('readingProgress:' + old.fullPath, { ...old, bookHash: digest(text) });
+		a.state.set('lastOpenChapter', { ...old, bookHash: digest(text) });
+		await fs.writeFile(old.fullPath, text + '\nchanged');
+		await a.syncProgress('example.txt');
+		assert.strictEqual(files.has(progressPath), false);
+		await a.open();
+		assert.strictEqual(a.reader().currentPage.position.characterOffset, 0);
+		assert.strictEqual(a.state.get('lastOpenChapter').bookHash, digest(text + '\nchanged'));
+	});
+
+	test('Book reuses one hash without stat until a new Book instance is created', async () => {
+		const a = await device('hash-cache', { 'example.txt': text });
+		const book = a.book('example.txt');
+		let reads = 0;
+		const readFile = a.workspaceFs.readFile;
+		a.workspaceFs.readFile = async uri => { reads++; return readFile(uri); };
+		a.workspaceFs.stat = async () => { throw new Error('hash lookup must not stat'); };
+		const [first, concurrent] = await Promise.all([book.getContentHash(), book.getContentHash()]);
+		assert.strictEqual(first, digest(text));
+		assert.strictEqual(concurrent, first);
+		assert.strictEqual(reads, 1);
+		await fs.writeFile(path.join(a.context.globalStorageUri.fsPath, 'example.txt'), text + '\nchanged');
+		assert.strictEqual(await book.getContentHash(), first);
+		assert.strictEqual(reads, 1);
+		assert.strictEqual(await a.book('example.txt').getContentHash(), digest(text + '\nchanged'));
+		assert.strictEqual(reads, 2);
+	});
+
+	test('saving each reading position reuses the opened session hash without file I/O', async () => {
+		const a = await device('persist-cache', { 'example.txt': text });
+		progress(a, 'example.txt', 100, 0);
+		await a.open();
+		const reader = a.reader();
+		a.workspaceFs.stat = async () => { throw new Error('persist must not stat'); };
+		a.workspaceFs.readFile = async () => { throw new Error('persist must not read TXT'); };
+		await reader.updateReadingPosition(reader.currentPage.sessionId, { lineOffset: 0, characterOffset: 5 });
+		assert.strictEqual(a.state.get('lastOpenChapter').characterOffset, 5);
+		assert.strictEqual(a.state.get('lastOpenChapter').bookHash, digest(text));
+	});
+
+	test('pre-open pull reads and updates only its target book', async () => {
+		const source = await device('scoped-source', { 'one.txt': text, 'two.txt': text + 'two' });
+		progress(source, 'one.txt', 100, 30);
+		progress(source, 'two.txt', 200, 40);
+		await source.syncProgress('one.txt');
+		await source.syncProgress('two.txt');
+		const target = await device('scoped-target', { 'one.txt': text, 'two.txt': text + 'two' });
+		progress(target, 'one.txt', 10, 1);
+		const untouched = progress(target, 'two.txt', 10, 2);
+		const readFiles = [];
+		const readFile = target.workspaceFs.readFile;
+		target.workspaceFs.readFile = async uri => { readFiles.push(uri.fsPath); return readFile(uri); };
+		const before = requests.length;
+		await target.syncProgress('one.txt', client(), { pullOnly: true });
+		assert.deepStrictEqual(readFiles, [path.join(target.context.globalStorageUri.fsPath, 'one.txt')]);
+		assert.strictEqual(target.state.get('readingProgress:' + path.join(target.context.globalStorageUri.fsPath, 'one.txt')).characterOffset, 30);
+		assert.strictEqual(target.state.get('readingProgress:' + untouched.fullPath), untouched);
+		assert.strictEqual(target.state.get('lastOpenChapter'), untouched);
+		assert.ok(requests.slice(before).every(r => r.method === 'GET' && r.url.endsWith('reading-progress.json')));
+	});
+
+	test('two local paths with the same filename and hash keep the newer position', async () => {
+		const a = await device('duplicate-paths', { 'first/example.txt': text, 'second/example.txt': text });
+		progress(a, 'first/example.txt', 200, 70);
+		progress(a, 'second/example.txt', 100, 10);
+		await a.syncProgress('first/example.txt');
+		await a.syncProgress('second/example.txt');
+		assert.strictEqual(Object.keys(readingProgress().entries).length, 1);
+		assert.strictEqual(remoteProgress('example.txt', text).characterOffset, 70);
+		assert.strictEqual(a.state.get('lastOpenChapter').characterOffset, 70);
+		assert.strictEqual(readingProgress().lastRead.updatedAt, 200);
+	});
+
+	test('progress sync never reads a damaged TXT index', async () => {
+		const a = await device('independent-progress', { 'example.txt': text });
+		progress(a, 'example.txt', 100, 25);
+		store('/dav/novel-look/library.json', '{broken index');
+		await a.syncProgress('example.txt');
+		assert.strictEqual(remoteProgress('example.txt', text).characterOffset, 25);
+		assert.ok(!requests.some(r => r.method === 'GET' && r.url.endsWith('library.json')));
+		assert.ok(!requests.some(r => r.url.includes('/books/')));
+	});
+
+	test('upload touches only the selected file or folder and preserves original paths and bytes', async () => {
+		const a = await device('a', { 'example.txt': text, 'nested/example.txt': text, 'nested/deep/renamed.txt': text, 'untouched.txt': 'local only' });
+		assert.strictEqual((await a.upload('example.txt')).uploaded, 1);
+		assert.strictEqual((await a.upload('nested', client(), maxBytes, 'dir')).uploaded, 2);
+		assert.deepStrictEqual([...files.keys()].sort(), [bookPath('example.txt'), bookPath('nested/example.txt'), bookPath('nested/deep/renamed.txt')].sort());
+		assert.deepStrictEqual(files.get(bookPath('nested/deep/renamed.txt')).data, Buffer.from(text));
+		assert.ok(!files.has(bookPath('untouched.txt')));
+	});
+
+	test('uploaded TXT preserves a Unicode original filename', async () => {
+		const name = '中文 空格#%.txt';
+		const a = await device('unicode-name', { [name]: text });
+		await a.upload(name);
+		assert.deepStrictEqual(files.get(bookPath(name)).data, Buffer.from(text));
+	});
+
+	test('upload asks before replacing an existing remote path', async () => {
+		const a = await device('confirm', { 'confirm.txt': text });
+		await a.upload('confirm.txt');
+		await fs.writeFile(path.join(a.context.globalStorageUri.fsPath, 'confirm.txt'), 'new content');
+		a.vscode.window.showWarningMessage = async () => '跳过已有文件';
+		assert.strictEqual((await a.upload('confirm.txt')).uploaded, 0);
+		assert.deepStrictEqual(files.get(bookPath('confirm.txt')).data, Buffer.from(text));
+		a.vscode.window.showWarningMessage = async () => '覆盖';
+		assert.strictEqual((await a.upload('confirm.txt')).uploaded, 1);
+		assert.deepStrictEqual(files.get(bookPath('confirm.txt')).data, Buffer.from('new content'));
+	});
+
+	test('folder download restores nested remote TXT without scanning another cloud folder', async () => {
+		const source = await device('folder-source', { '分类/one.txt': text, '分类/子目录/two.txt': '第二本', '别处/other.txt': 'not selected' });
+		await source.upload('分类', client(), maxBytes, 'dir');
+		await source.upload('别处', client(), maxBytes, 'dir');
+		const target = await device('folder-target');
+		await fs.mkdir(path.join(target.context.globalStorageUri.fsPath, '分类'));
+		const before = requests.length;
+		const result = await target.download('分类', client(), maxBytes, 'dir');
+		assert.strictEqual(result.downloaded, 2);
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '分类/one.txt'), 'utf8'), text);
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '分类/子目录/two.txt'), 'utf8'), '第二本');
+		assert.ok(requests.slice(before).every(request => !request.url.includes(encodeURIComponent('别处'))));
+		await assert.rejects(fs.stat(path.join(target.context.globalStorageUri.fsPath, '别处/other.txt')), { code: 'ENOENT' });
+	});
+
+	test('download asks before replacing a local TXT and preserves it when skipped', async () => {
+		const source = await device('download-source', { 'same.txt': text });
+		await source.upload('same.txt');
+		const target = await device('download-target', { 'same.txt': 'local content' });
+		target.vscode.window.showWarningMessage = async () => '跳过已有文件';
+		assert.strictEqual((await target.download('same.txt')).downloaded, 0);
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, 'same.txt'), 'utf8'), 'local content');
+		target.vscode.window.showWarningMessage = async () => '覆盖';
+		assert.strictEqual((await target.download('same.txt')).downloaded, 1);
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, 'same.txt'), 'utf8'), text);
+	});
+
+	test('selected item and remote href cannot escape the bookshelf directory', async () => {
+		const target = await device('safe-target');
+		await assert.rejects(target.upload('../outside.txt'), /只能同步书架/);
+		await fs.mkdir(path.join(target.context.globalStorageUri.fsPath, '分类'));
+		await client().ensureBooksDirectory();
+		const dav = client();
+		await dav.request('MKCOL', 'books/分类');
+		intercept = (req, res) => {
+			if (req.method !== 'PROPFIND') return false;
+			res.writeHead(207);
+			res.end('<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/novel-look/books/%2e%2e/escape.txt</d:href></d:response></d:multistatus>');
+			return true;
+		};
+		await assert.rejects(target.download('分类', dav, maxBytes, 'dir'), /目录外/);
+	});
+
+	test('book and folder tree items expose only the two TXT context actions', async () => {
+		const host = await device('menu-items', { '分类/one.txt': text });
+		const folder = new (host.loadModule('treeView/BookDir').BookDir)({
+			item: host.vscode.Uri.file(path.join(host.context.globalStorageUri.fsPath, '分类')), type: 2, child: [],
+		});
+		assert.strictEqual(host.book('分类/one.txt').contextValue, 'novelLookBookItem');
+		assert.strictEqual(folder.contextValue, 'novelLookBookItem');
+		const packageJson = require('../package.json');
+		const actions = packageJson.contributes.menus['view/item/context'].filter(item => item.when.includes('novelLookBookItem'));
+		assert.deepStrictEqual(actions.map(item => item.command), ['novel-look.uploadBookItem', 'novel-look.downloadBookItem']);
 	});
 
 	test('identical local and remote progress does not upload or refresh its timestamp', async () => {
@@ -159,23 +369,25 @@ suite('WebDAV book and progress sync', function () {
 		const a = await device('same-progress', { 'same.txt': bookText });
 		const local = progress(a, 'same.txt', 123, 7);
 		await a.sync();
-		const remoteBefore = { ...manifest().books[digest(bookText)].progress };
-		const libraryWrites = requests.filter(r => r.method === 'PUT' && r.url.endsWith('library.json')).length;
+		const remoteBefore = { ...remoteProgress('same.txt', bookText) };
+		const progressWrites = requests.filter(r => r.method === 'PUT' && r.url.endsWith('reading-progress.json')).length;
 		await a.sync();
-		assert.strictEqual(requests.filter(r => r.method === 'PUT' && r.url.endsWith('library.json')).length, libraryWrites);
-		assert.deepStrictEqual(manifest().books[digest(bookText)].progress, remoteBefore);
+		assert.strictEqual(requests.filter(r => r.method === 'PUT' && r.url.endsWith('reading-progress.json')).length, progressWrites);
+		assert.deepStrictEqual(remoteProgress('same.txt', bookText), remoteBefore);
 		assert.strictEqual(a.state.get('lastOpenChapter').updatedAt, local.updatedAt);
 	});
 
-	test('ETag conflict retries and retains concurrently added books and newer progress', async () => {
+	test('ETag conflict retries and retains newer progress without coupling TXT upload', async () => {
 		const a = await device('a', { 'example.txt': text });
 		const b = await device('b', { 'other.txt': 'another book' });
 		progress(a, 'example.txt', 100);
+		progress(b, 'other.txt', 200);
 		await Promise.all([a.sync(), b.sync()]);
-		assert.strictEqual(Object.keys(manifest().books).length, 2);
-		assert.strictEqual(manifest().books[digest(text)].progress.updatedAt, 100);
+		assert.strictEqual([...files.keys()].filter(name => name.includes('/books/')).length, 0);
+		assert.strictEqual(remoteProgress('example.txt', text).updatedAt, 100);
+		assert.strictEqual(remoteProgress('other.txt', 'another book').updatedAt, 200);
 		assert.ok(requests.some(r => r.status === 412), 'must exercise a real conditional write conflict');
-		assert.ok(requests.filter(r => r.method === 'PUT' && r.url.endsWith('library.json')).every(r => r.headers['if-match'] || r.headers['if-none-match'] === '*'));
+		assert.ok(!requests.some(r => r.url.includes('/books/')));
 	});
 
 	test('progress written during network I/O is not overwritten by an older remote position', async () => {
@@ -183,35 +395,34 @@ suite('WebDAV book and progress sync', function () {
 		progress(a, 'example.txt', 200); await a.sync();
 		const b = await device('b', { 'example.txt': text });
 		progress(b, 'example.txt', 100);
-		intercept = (req) => { if (req.method === 'GET' && req.url.endsWith('library.json')) progress(b, 'example.txt', 300, 80); return false; };
+		intercept = (req) => { if (req.method === 'GET' && req.url.endsWith('reading-progress.json')) progress(b, 'example.txt', 300, 80); return false; };
 		await b.sync();
 		assert.strictEqual(b.state.get('lastOpenChapter').updatedAt, 300);
-		assert.strictEqual(manifest().books[digest(text)].progress.characterOffset, 80);
+		assert.strictEqual(remoteProgress('example.txt', text).characterOffset, 80);
 	});
 
-	test('failed book upload never publishes an index referencing missing content; retry recovers', async () => {
+	test('failed book upload leaves no partial TXT; retry recovers', async () => {
 		const a = await device('a', { 'example.txt': text });
 		intercept = (req, res) => { if (req.method === 'PUT' && req.url.includes('/books/')) { res.writeHead(503); res.end(); return true; } return false; };
-		await assert.rejects(a.sync(), /503/);
-		assert.strictEqual(files.has('/dav/novel-look/library.json'), false);
+		await assert.rejects(a.upload('example.txt'), /503/);
+		assert.strictEqual(files.has(bookPath('example.txt')), false);
 		intercept = undefined;
-		await a.sync(); assert.strictEqual(Object.keys(manifest().books).length, 1);
+		await a.upload('example.txt'); assert.ok(files.has(bookPath('example.txt')));
 	});
 
-	test('invalid index and missing ETag fail without losing local progress; remote books are never downloaded', async () => {
+	test('invalid progress and missing ETag fail without losing local progress; TXT remains independent', async () => {
 		const a = await device('a', { 'example.txt': text });
 		const saved = progress(a, 'example.txt', 100);
-		store('/dav/novel-look/library.json', '{bad json');
-		await assert.rejects(a.sync(), /JSON/);
+		store(progressPath, '{bad json');
+		await assert.rejects(a.syncProgress('example.txt'), /JSON/);
 		assert.strictEqual(a.state.get('lastOpenChapter'), saved);
-		intercept = (req, res) => { if (req.method === 'GET' && req.url.endsWith('library.json')) { res.writeHead(200); res.end('{"version":1,"books":{}}'); return true; } return false; };
-		await assert.rejects(a.sync(), /ETag/);
+		intercept = (req, res) => { if (req.method === 'GET' && req.url === progressPath) { res.writeHead(200); res.end('{"version":1,"entries":{}}'); return true; } return false; };
+		await assert.rejects(a.syncProgress('example.txt'), /ETag/);
 		intercept = undefined;
-		const id = digest('expected content');
-		store('/dav/novel-look/library.json', JSON.stringify({ version: 1, books: { [id]: { name: '../../escape' } } }));
-		store(`/dav/novel-look/books/${id}.txt`, 'corrupted');
+		store('/dav/novel-look/library.json', '{old broken index');
+		store(bookPath('legacy.txt'), 'corrupted');
 		const beforeBookReads = requests.filter(r => r.method === 'GET' && r.url.includes('/books/')).length;
-		await a.sync();
+		await a.upload('example.txt');
 		assert.strictEqual(requests.filter(r => r.method === 'GET' && r.url.includes('/books/')).length, beforeBookReads);
 		assert.strictEqual(a.state.get('lastOpenChapter'), saved);
 		await assert.rejects(fs.stat(path.join(a.context.globalStorageUri.fsPath, 'WebDAV')), { code: 'ENOENT' });
@@ -241,21 +452,22 @@ suite('WebDAV book and progress sync', function () {
 		await assert.rejects(client().request('GET', 'broken'), /RESPONSE_INTERRUPTED|ECONNRESET/);
 	});
 
-	test('persistent concurrent writes stop after bounded retries without replacing remote state', async () => {
+	test('persistent progress conflicts stop after bounded retries without replacing remote state', async () => {
 		const a = await device('a', { 'example.txt': text });
+		progress(a, 'example.txt', 100);
 		intercept = (req, res) => {
-			if (req.method === 'PUT' && req.url.endsWith('library.json')) { res.writeHead(412); res.end(); return true; }
+			if (req.method === 'PUT' && req.url === progressPath) { res.writeHead(412); res.end(); return true; }
 			return false;
 		};
-		await assert.rejects(a.sync(), /合并重试次数/);
-		assert.strictEqual(requests.filter(r => r.method === 'PUT' && r.url.endsWith('library.json')).length, 4);
-		assert.strictEqual(files.has('/dav/novel-look/library.json'), false);
+		await assert.rejects(a.syncProgress('example.txt'), /同时同步阅读进度/);
+		assert.strictEqual(requests.filter(r => r.method === 'PUT' && r.url === progressPath).length, 4);
+		assert.strictEqual(files.has(progressPath), false);
 		intercept = undefined;
 	});
 
 	test('remote books remain cloud-only while matching local books still receive progress', async () => {
 		const a = await device('a', { 'example.txt': text, 'new.txt': 'new cloud book' });
-		progress(a, 'example.txt', 200, 40); await a.sync();
+		progress(a, 'example.txt', 200, 40); await a.sync(); await a.upload('new.txt');
 		const b = await device('b', { 'example.txt': text });
 		progress(b, 'example.txt', 100, 10);
 		const beforeBookReads = requests.filter(r => r.method === 'GET' && r.url.includes('/books/')).length;
@@ -270,7 +482,7 @@ suite('WebDAV book and progress sync', function () {
 		await client().testConnection();
 		assert.deepStrictEqual(requests.map(r => r.method), ['PROPFIND']);
 		assert.strictEqual(requests[0].headers.depth, '0');
-		await client({ directory: '小说/我的书' }).ensureDirectories();
+		await client({ directory: '小说/我的书' }).ensureBooksDirectory();
 		assert.ok(directories.has('/dav/' + encodeURIComponent('小说') + '/' + encodeURIComponent('我的书') + '/books/'));
 		assert.throws(() => validateEndpoint('http://example.com/dav/'), /HTTPS/);
 		assert.throws(() => validateEndpoint('https://user:password@example.com/dav/'), /账号/);
@@ -280,9 +492,9 @@ suite('WebDAV book and progress sync', function () {
 	test('oversized local books are skipped and existing local files are never replaced by remote books', async () => {
 		const largeText = text + '\nlarge unique content';
 		const a = await device('a', { 'large.txt': largeText });
-		assert.strictEqual((await a.sync(client(), 5)).skipped, 1);
-		assert.ok(!files.get('/dav/novel-look/library.json')?.data.toString().includes(digest(largeText)));
-		await a.sync();
+		assert.strictEqual((await a.upload('large.txt', client(), 5)).skipped, 1);
+		assert.ok(!files.has(bookPath('large.txt')));
+		await a.upload('large.txt');
 		const id = digest(largeText);
 		const b = await device('b', { 'large.txt': 'keep original' });
 		await b.sync();
@@ -292,7 +504,7 @@ suite('WebDAV book and progress sync', function () {
 
 	test('disabled startup and manual command never connect; configuration stores password only in SecretStorage', async () => {
 		const a = await device('a', { 'example.txt': text });
-		await a.commands.get('novel-look.syncNow')();
+		await a.commands.get('novel-look.syncBooksNow')();
 		assert.strictEqual(requests.length, 0);
 		a.settings.set('webdav.autoSync', false);
 		const inputs = [url, 'fixture-user', 'novel-look', 'fixture-password'];
@@ -303,12 +515,41 @@ suite('WebDAV book and progress sync', function () {
 		assert.ok(!JSON.stringify([...a.settings]).includes('fixture-password'));
 		await a.commands.get('novel-look.testWebDAV')();
 		assert.deepStrictEqual(requests.map(r => r.method), ['PROPFIND']);
-		await a.commands.get('novel-look.syncNow')();
-		assert.strictEqual(Object.keys(manifest().books).length, 1);
+		await a.commands.get('novel-look.syncBooksNow')();
+		assert.ok(!files.has(bookPath('example.txt')));
+		await a.commands.get('novel-look.uploadBookItem')({ fullPath: path.join(a.context.globalStorageUri.fsPath, 'example.txt'), type: 'book' });
+		assert.ok(files.has(bookPath('example.txt')));
 		assert.ok(a.messages.some(message => message.includes('同步完成')));
 		await a.commands.get('novel-look.clearWebDAVPassword')();
 		assert.strictEqual(a.secrets.size, 0);
 		assert.strictEqual(a.settings.get('webdav.enabled'), false);
+	});
+
+	test('manual TXT and current-book progress commands do not trigger each other', async () => {
+		const a = await device('separate-commands', { 'example.txt': text });
+		progress(a, 'example.txt', 100, 30);
+		a.settings.set('webdav.autoSync', false);
+		const inputs = [url, 'fixture-user', 'novel-look', 'fixture-password'];
+		a.vscode.window.showInputBox = async options => {
+			const value = inputs.shift();
+			assert.strictEqual(options.validateInput(value), undefined);
+			return value;
+		};
+		await a.commands.get('novel-look.configureWebDAV')();
+		store('/dav/novel-look/library.json', '{legacy index');
+		await a.commands.get('novel-look.syncBooksNow')();
+		assert.strictEqual(a.commands.get('novel-look.syncNow'), a.commands.get('novel-look.syncBooksNow'));
+		assert.ok(!files.has(bookPath('example.txt')));
+		await a.commands.get('novel-look.uploadBookItem')({ fullPath: path.join(a.context.globalStorageUri.fsPath, 'example.txt'), type: 'book' });
+		assert.ok(files.has(bookPath('example.txt')));
+		assert.ok(!files.has(progressPath));
+		assert.strictEqual(files.get('/dav/novel-look/library.json').data.toString(), '{legacy index');
+		const bookWrites = requests.filter(r => r.method === 'PUT' && r.url.includes('/books/')).length;
+		await a.open();
+		await a.commands.get('novel-look.syncProgressNow')();
+		assert.ok(files.has(progressPath));
+		assert.strictEqual(requests.filter(r => r.method === 'PUT' && r.url.includes('/books/')).length, bookWrites);
+		assert.ok([...files.keys()].filter(name => name.includes('/books/')).every(name => name.endsWith('.txt')));
 	});
 
 	test('automatic sync stays idle outside reading, starts when opened, and flushes once when hidden', async () => {
@@ -333,6 +574,9 @@ suite('WebDAV book and progress sync', function () {
 		assert.ok(afterHide > whileReading, 'hiding a reader must await a final sync');
 		await new Promise(resolve => setTimeout(resolve, 2200));
 		assert.strictEqual(requests.length, afterHide, 'hidden reader must cancel subsequent automatic timers');
+		assert.ok(files.has(progressPath));
+		assert.ok(!files.has('/dav/novel-look/library.json'));
+		assert.ok(!requests.some(r => r.url.includes('/books/')));
 	});
 
 	test('disabling the interval still flushes the final reading sync on hide', async () => {
@@ -345,11 +589,14 @@ suite('WebDAV book and progress sync', function () {
 			return value;
 		};
 		await a.commands.get('novel-look.configureWebDAV')();
+		progress(a, 'example.txt', 400, 12);
 		await a.open();
 		const beforeHide = requests.length;
 		await a.commands.get('novel-look.hideReader')();
 		assert.ok(requests.length > beforeHide, 'closing the reader must still perform the final sync');
-		assert.ok(files.has('/dav/novel-look/library.json'));
+		assert.ok(files.has(progressPath));
+		assert.ok(!files.has('/dav/novel-look/library.json'));
+		assert.ok(!requests.some(r => r.url.includes('/books/')));
 	});
 
 	test('reader pulls newer remote progress before constructing the chapter and does not overwrite it on open', async () => {
@@ -370,7 +617,53 @@ suite('WebDAV book and progress sync', function () {
 		const reader = target.reader();
 		assert.strictEqual(reader.currentPage.position.characterOffset, 30);
 		assert.strictEqual(target.state.get('lastOpenChapter').updatedAt, 100);
-		assert.strictEqual(manifest().books[digest(pullText)].progress.characterOffset, 30);
+		assert.strictEqual(remoteProgress('example.txt', pullText).characterOffset, 30);
+	});
+
+	test('failed pre-open sync keeps local reading available and offers a pull-only retry', async () => {
+		const target = await device('pull-retry', { 'example.txt': text });
+		progress(target, 'example.txt', 100, 5);
+		const inputs = [url, 'fixture-user', 'novel-look', 'fixture-password'];
+		target.vscode.window.showInputBox = async options => {
+			const value = inputs.shift();
+			assert.strictEqual(options.validateInput(value), undefined);
+			return value;
+		};
+		await target.commands.get('novel-look.configureWebDAV')();
+		let failed = false;
+		intercept = (_request, response) => {
+			if (failed) return false;
+			failed = true;
+			response.writeHead(503);
+			response.end('temporary failure');
+			return true;
+		};
+		let prompt;
+		target.vscode.window.showErrorMessage = async (message, ...actions) => {
+			prompt = { message, actions };
+			return '重新同步';
+		};
+		const commandName = 'novel-look.syncBeforeOpen';
+		const syncBeforeOpen = target.commands.get(commandName);
+		let attempts = 0;
+		const paths = [];
+		let finishRetry;
+		const retried = new Promise(resolve => { finishRetry = resolve; });
+		target.commands.set(commandName, async (...args) => {
+			attempts++;
+			paths.push(args[0]);
+			const result = await syncBeforeOpen(...args);
+			if (attempts === 2) finishRetry();
+			return result;
+		});
+
+		await target.open();
+		await retried;
+		assert.strictEqual(target.opened.length, 1, 'sync failure must not block local reading');
+		assert.match(prompt.message, /打开阅读前同步失败/);
+		assert.deepStrictEqual(prompt.actions, ['重新同步']);
+		assert.strictEqual(attempts, 2);
+		assert.deepStrictEqual(paths.map(book => book.fullPath), Array(2).fill(path.join(target.context.globalStorageUri.fsPath, 'example.txt')));
 	});
 
 	test('reopening stale local view does not replace cloud progress; shortcut resumes synced chapter', async () => {
@@ -383,7 +676,7 @@ suite('WebDAV book and progress sync', function () {
 		const remote = { ...a.state.get('lastOpenChapter'), characterOffset: 80, updatedAt: 200, deviceId: 'b' };
 		a.state.set('readingProgress:' + remote.fullPath, remote);
 		a.state.set('lastOpenChapter', remote);
-		await reader.updatePosition(reader.currentPage.sessionId, { lineOffset: 0, characterOffset: 20 });
+		await reader.updateReadingPosition(reader.currentPage.sessionId, { lineOffset: 0, characterOffset: 20 });
 		assert.strictEqual(a.state.get('lastOpenChapter').updatedAt, 200);
 		await a.open();
 		assert.strictEqual(reader.currentPage.position.characterOffset, 80);

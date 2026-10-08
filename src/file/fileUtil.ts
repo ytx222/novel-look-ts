@@ -20,11 +20,11 @@ type dir = [string, vscode.FileType];
 // const encoding = require('./encoding/index');
 
 /** 不参与书架扫描的目录名称。 */
-let ignoreDir = config.get<String[]>('ignoreDir', []);
+let ignoreDir = config.getNovelLookSetting<String[]>('ignoreDir', []);
 /** 不参与书架扫描的文件名称。 */
-let ignoreFileName = config.get<String[]>('ignoreFileName', []);
+let ignoreFileName = config.getNovelLookSetting<String[]>('ignoreFileName', []);
 /** 判断文件是否为小说文本的配置正则。 */
-let novelName = new RegExp(config.get('match.novelName', ''));
+let novelName = new RegExp(config.getNovelLookSetting('match.novelName', ''));
 
 export interface FileTreeItem {
 	item: vscode.Uri;
@@ -40,9 +40,9 @@ export interface FileTreeItem {
 export async function readBookDirTerr(uri: vscode.Uri, root = true, ): Promise<FileTreeItem[]> {
 	// 每次递归调用时只获取一次
 	// if (root) {
-	// 	ignoreDir = config.get<String[]>('ignoreDir', ['tmp', 'static']);
-	// 	ignoreFileName = config.get<String[]>('ignoreFileName', []);
-	// 	novelName = new RegExp(config.get('match.novelName', ''));
+	// 	ignoreDir = config.getNovelLookSetting<String[]>('ignoreDir', ['tmp', 'static']);
+	// 	ignoreFileName = config.getNovelLookSetting<String[]>('ignoreFileName', []);
+	// 	novelName = new RegExp(config.getNovelLookSetting('match.novelName', ''));
 	// }
 	// 所有目录项
 	const items: dir[] = await getDir(uri);
@@ -80,9 +80,9 @@ export async function readDir(uri: vscode.Uri, isFilter: boolean = false, root =
 	// 每次递归调用时只获取一次
 	if (root) {
 		// FIXME:这里默认有两个是否合适
-		ignoreDir = config.get<String[]>('ignoreDir', ['tmp', 'static']);
-		ignoreFileName = config.get<String[]>('ignoreFileName', []);
-		novelName = new RegExp(config.get('match.novelName', ''));
+		ignoreDir = config.getNovelLookSetting<String[]>('ignoreDir', ['tmp', 'static']);
+		ignoreFileName = config.getNovelLookSetting<String[]>('ignoreFileName', []);
+		novelName = new RegExp(config.getNovelLookSetting('match.novelName', ''));
 	}
 	// 所有目录项
 	const items: dir[] = await getDir(uri);

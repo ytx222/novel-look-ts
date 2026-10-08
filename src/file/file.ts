@@ -12,6 +12,7 @@ import { closeWebView, showChapter } from '../webView';
 /** 扩展内置静态资源目录，阅读页会复制到扩展存储目录。 */
 const staticDir = '/static/';
 // export const targetStaticDir = '/static/2.0.7';
+/** 按扩展版本和运行环境选择阅读页资源目录。 */
 export const getTargetStaticDir = () => {
 	// 动态获取当前版本号
 	return `/static/${context.extension.packageJSON.version}${config.env === 'dev' ? '.dev' : ''}`;
@@ -27,10 +28,8 @@ let _fs: vscode.FileSystem;
 //  */
 /** 扩展上下文，提供资源目录、版本号和订阅管理。 */
 let context: vscode.ExtensionContext;
-/**
- * 初始化
- */
-export async function init(_context: vscode.ExtensionContext){
+/** 保存扩展文件系统上下文，并确保书架存储目录存在。 */
+export async function initializeFileStorage(_context: vscode.ExtensionContext){
 	// console.warn("init----file");
 	// 初始化变量
 	context = context || _context;
@@ -122,6 +121,7 @@ async function openWebViewDir() {
 	return openExplorer(folder.fsPath);
 }
 
+/** 将用户选中的 TXT 复制到书架，同名文件不覆盖并在结束后刷新视图。 */
 async function importBooks() {
 	const files = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFolders: false,
 		filters: { 'TXT 电子书': ['txt'] }, openLabel: '导入书架' });
@@ -142,14 +142,15 @@ async function importBooks() {
 }
 
 /** 注册到 VS Code 的文件和静态资源命令。 */
-export const command = {
+export const fileCommands = {
 	importBooks,
 	openWebViewDir,
 	openExplorer,
 	refreshStaticFile,
 };
 
-export function getUrl() {
+/** 获取书架存储目录的 URI。 */
+export function getBookStorageUri() {
 	return uri;
 }
 

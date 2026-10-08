@@ -3,7 +3,7 @@ import { Book } from './Book';
 
 import { openChapter, ReaderMode } from '../reader';
 
-/** 当前显示章节 */
+/** 兼容书架对当前章节的引用；实际状态由共享阅读器维护。 */
 export { currentChapter as curChapter } from '../reader';
 
 export interface LastChapterData {
@@ -70,10 +70,7 @@ export class Chapter extends vscode.TreeItem {
 		this.isRead = isRead;
 	}
 
-	/**
-	 * 打开本章
-	 *
-	 */
+	/** 把章节交给共享阅读器，使用指定模式展示并记录进度。 */
 	async openThis(mode?: ReaderMode) {
 		await openChapter(this, mode);
 	}

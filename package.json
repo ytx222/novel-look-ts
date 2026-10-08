@@ -44,6 +44,10 @@
 		"onCommand:novel-look.configureWebDAV",
 		"onCommand:novel-look.testWebDAV",
 		"onCommand:novel-look.syncNow",
+		"onCommand:novel-look.syncBooksNow",
+		"onCommand:novel-look.uploadBookItem",
+		"onCommand:novel-look.downloadBookItem",
+		"onCommand:novel-look.syncProgressNow",
 		"onCommand:novel-look.clearWebDAVPassword"
 	],
 	"main": "./dist/extension.js",
@@ -276,7 +280,7 @@
 					"default": 50,
 					"minimum": 1,
 					"maximum": 500,
-					"description": "单本书上传大小上限（MB）。本地超限文件跳过；云端书籍不会自动下载。",
+					"description": "单本书手动上传或下载的大小上限（MB）；云端书籍不会自动下载。",
 					"scope": "machine"
 				}
 			}
@@ -428,10 +432,25 @@
 				"title": "测试 WebDAV 连接"
 			},
 			{
-				"command": "novel-look.syncNow",
+				"command": "novel-look.syncBooksNow",
 				"category": "小说阅读",
-				"title": "立即同步书籍和进度",
+				"title": "书籍同步（请使用书架右键菜单）",
 				"icon": "$(cloud)"
+			},
+			{
+				"command": "novel-look.uploadBookItem",
+				"category": "小说阅读",
+				"title": "上传到 WebDAV"
+			},
+			{
+				"command": "novel-look.downloadBookItem",
+				"category": "小说阅读",
+				"title": "从 WebDAV 下载"
+			},
+			{
+				"command": "novel-look.syncProgressNow",
+				"category": "小说阅读",
+				"title": "立即同步当前书进度"
 			},
 			{
 				"command": "novel-look.clearWebDAVPassword",
@@ -548,7 +567,7 @@
 					"group": "webdav"
 				},
 				{
-					"command": "novel-look.syncNow",
+					"command": "novel-look.syncProgressNow",
 					"when": "view == novelLookTreeView",
 					"group": "webdav"
 				},
@@ -559,6 +578,16 @@
 				}
 			],
 			"view/item/context": [
+				{
+					"command": "novel-look.uploadBookItem",
+					"when": "view == novelLookTreeView && viewItem == novelLookBookItem",
+					"group": "webdav"
+				},
+				{
+					"command": "novel-look.downloadBookItem",
+					"when": "view == novelLookTreeView && viewItem == novelLookBookItem",
+					"group": "webdav"
+				},
 				{
 					"command": "novel-look.clearReadChapter",
 					"when": "view == novelLookTreeViewk"

@@ -49,9 +49,12 @@ declare global {
 		showChapter: {
 			title: string;
 			list: string[];
+			/** 区分先后打开的章节，避免旧页面消息覆盖当前进度。 */
 			sessionId: number;
+			/** 扩展端保存的章节内行和字符位置。 */
 			position: { lineOffset: number; characterOffset: number };
 		};
+		/** Webview 的临时位置缓存，最终进度由扩展端保存。 */
 		readPosition: { lineOffset: number; characterOffset: number } | null;
 		// screenDirection:1|2|3|4
 		// theme: {

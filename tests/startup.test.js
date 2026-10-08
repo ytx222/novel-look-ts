@@ -27,6 +27,7 @@ function createHost({ bookPath = '/books/example.txt', history = true, title = '
 	const workspaceFs = {
 		createDirectory: async () => {},
 		readDirectory: async address => dirs.get(address.fsPath) || [],
+		stat: async () => ({ mtime: 1, size: Buffer.byteLength(bookText || '第一章 开始\n开篇正文\n第二章 继续\n后续正文\n') }),
 		readFile: async address => {
 			reads.push(address.fsPath);
 			return Buffer.from(bookText || '第一章 开始\n开篇正文\n第二章 继续\n后续正文\n');
