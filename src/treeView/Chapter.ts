@@ -36,7 +36,10 @@ export class ChapterGroup extends vscode.TreeItem {
 export class Chapter extends vscode.TreeItem {
 	label: string;
 	title: string;
-	content: string;
+	/** 用于显示的目录顺序号，从 1 开始；0 表示无内容的虚拟头部，不是作者章号。 */
+	directoryIndex = 0;
+	/** 当前章节所属目录的条目数，空白头部不计入。 */
+	directoryCount = 0;
 	type = 'chapter' as const;
 	/**
 	 * 创建章节
@@ -59,6 +62,7 @@ export class Chapter extends vscode.TreeItem {
 		this.label = label.trim();
 		this.tooltip = `${this.label}---共${size}字`;
 		this.collapsibleState = 0; // 不可折叠
+		this.contextValue = 'novelLookChapter';
 		// 4个自己用的
 		this.title = label;
 		this.i = i;
@@ -66,7 +70,6 @@ export class Chapter extends vscode.TreeItem {
 		this.size = size;
 		this.book = book;
 		this.command = { title: '', command: 'novel-look.showChapter', arguments: [this] }; // 执行命令
-		this.content = '';
 		this.isRead = isRead;
 	}
 
@@ -79,7 +82,8 @@ export class Chapter extends vscode.TreeItem {
 	 * 处理章节的内容,对于webView,不需要太多处理,给他数组就行,剩下的用css解决
 	 */
 	parseChapterTxt_WebView() {
-		let arr = this.content.split('\n');
+		const text = this.book.txt.substring(this.txtIndex + this.title.length, this.txtIndex + this.size);
+		let arr = text.split('\n');
 		let res: string[] = [];
 		arr.forEach(function (item) {
 			item = item.trim();
@@ -88,10 +92,6 @@ export class Chapter extends vscode.TreeItem {
 			}
 		});
 		return res;
-	}
-	async getTxt() {
-		await this.book.getContent();
-		this.content = this.book.txt.substring(this.txtIndex + this.title.length, this.txtIndex + this.size);
 	}
 	/**
 	 * 设置当前章节为已读章节

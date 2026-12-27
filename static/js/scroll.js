@@ -135,10 +135,10 @@ document.onmousewheel = scrollFunc;
 export function scrollFunc(e, isScroll) {
 	console.log("scrollFunc", e, isScroll);
 	// 如果是ctrl+滚轮,则放大或缩小显示
-	if (e.ctrlKey) {
+	if (e.ctrlKey || e.metaKey) {
 		// 先计算出新的缩放比例
 		let zoom = +cache.setting.zoom;
-		let n = e.wheelDelta > 0;
+		let n = e.deltaY < 0;
 		let size = 0.1;
 		if (zoom > 1.5 || (n && zoom >= 1.5)) size = 0.25;
 		let newValue = zoom + size * (n ? 1 : -1);
@@ -153,7 +153,7 @@ export function scrollFunc(e, isScroll) {
 	} else if (scrollType !== 0) {
 		console.log("e.wheelDelta", e.wheelDelta);
 		// 如果处于自动滚屏状态,需要用这个进行滚屏,以
-		scroll(e.wheelDelta * -1);
+		scroll(e.deltaY);
 	} else {
 		if (isScroll) {
 			// scroll(e.wheelDelta * -1);
@@ -161,7 +161,7 @@ export function scrollFunc(e, isScroll) {
 			// 	top: el.main.scrollTop + e.wheelDelta * -1 * 0.666,
 			// 	// behavior: 'smooth',
 			// });
-			setScroll(el.main.scrollTop + e.wheelDelta * -1 * 0.8);
+			setScroll(el.main.scrollTop + e.deltaY * 0.8);
 			e.preventDefault();
 			e.stopPropagation();
 		}

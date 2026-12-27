@@ -34,20 +34,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		// console.warn(item,extensionCommands[item]);
 		context.subscriptions.push(vscode.commands.registerCommand('novel-look.' + item, (extensionCommands as CommandList)[item]));
 	}
-	// 测试专用命令
 
-	context.subscriptions.push(
-		vscode.commands.registerCommand('novel-look.test', function () {
-			vscode.window.showInformationMessage('test');
-			// vscode.commands.getCommands().then(allCommands => {
-			// 	console.log("所有命令：", allCommands);
-			// });
-		})
-	);
 }
 
-// 扩展停用时先停止同步请求，再让阅读器保存最终位置并关闭显示。
+// 扩展停用时先保存最终位置和收尾同步，再释放同步请求及定时器。
 export async function deactivate() {
-	disposeSync();
 	await hideReader();
+	disposeSync();
 }

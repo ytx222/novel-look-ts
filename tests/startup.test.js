@@ -13,7 +13,8 @@ function createHost({ bookPath = '/books/example.txt', history = true, title = '
 	const opened = [];
 	const reads = [];
 	const dirs = new Map([['/books', []]]);
-	const uri = value => ({ path: value, fsPath: value });
+	const uri = value => ({ path: value, fsPath: value, scheme: 'file', toString: () => 'file://' + value });
+	const providers = new Map();
 	const state = savedState || new Map();
 	if (history && !state.has('lastOpenChapter')) state.set('lastOpenChapter', { fullPath: bookPath, bookName: 'example', i: 2, title });
 	const parts = bookPath.slice('/books/'.length).split('/');
@@ -37,16 +38,20 @@ function createHost({ bookPath = '/books/example.txt', history = true, title = '
 	const settings = new Map();
 	const secrets = new Map();
 	const events = {};
+	let treeProvider;
 	const listen = name => callback => {
 		const previous = events[name];
 		events[name] = event => { previous?.(event); callback(event); };
 		return { dispose() {} };
 	};
 	const vscode = {
-		Uri: { file: uri, joinPath: (base, ...rest) => uri(path.posix.join(base.path, ...rest)) },
+		Uri: { from: parts => ({ ...parts, fsPath: parts.path, toString: () => parts.scheme + ':' + parts.path }), file: uri, joinPath: (base, ...rest) => uri(path.posix.join(base.path, ...rest)) },
 		StatusBarAlignment: { Left: 1, Right: 2 },
+		ProgressLocation: { Window: 10 },
 		ThemeColor: class { constructor(id) { this.id = id; } },
 		Range: class { constructor(start, end) { this.start = start; this.end = end; } },
+		TextEditorRevealType: { InCenterIfOutsideViewport: 2 },
+		MarkdownString: class { appendText(value) { this.value = value; return this; } },
 		FileType: { File: 1, Directory: 2 },
 		TreeItem: class { constructor(label) { this.label = label; } },
 		EventEmitter: class {
@@ -55,7 +60,18 @@ function createHost({ bookPath = '/books/example.txt', history = true, title = '
 			fire(value) { this.listeners.forEach(callback => callback(value)); }
 			dispose() { this.listeners.clear(); }
 		},
+		languages: { setTextDocumentLanguage: async (document, language) => { document.languageId = language; return document; } },
 		workspace: {
+			onDidCloseTextDocument: listen('documentClose'),
+			registerTextDocumentContentProvider: (scheme, provider) => { providers.set(scheme, provider); return { dispose() {} }; },
+			openTextDocument: async address => {
+				const document = { uri: address.scheme ? address : uri('/example.ts'), languageId: address.language || 'typescript', getText: () => address.scheme ? providers.get(address.scheme).provideTextDocumentContent(address) : address.content };
+				document.positionAt = offset => {
+					const lines = document.getText().slice(0, offset).split('\n');
+					return { line: lines.length - 1, character: lines[lines.length - 1].length };
+				};
+				return document;
+			},
 			fs: workspaceFs,
 			onDidChangeTextDocument: listen('document'),
 			onDidChangeConfiguration: listen('configuration'),
@@ -70,20 +86,28 @@ function createHost({ bookPath = '/books/example.txt', history = true, title = '
 			} }),
 		},
 		window: {
+			get visibleTextEditors() { return this.activeTextEditor ? [this.activeTextEditor] : []; },
+			withProgress: async (_options, task) => task({ report() {} }),
+			showTextDocument: async document => {
+				const editor = { document, visibleRanges: [{ start: { line: 0 }, end: { line: 99 } }], viewColumn: 1,
+					setDecorations(_type, values) { this.decorations = values; }, revealRange(range) { this.revealed = range; } };
+				vscode.window.activeTextEditor = editor; events.editor?.(); return editor;
+			},
 			showInformationMessage: message => messages.push(message),
 			showErrorMessage: message => messages.push(message),
 			showWarningMessage: async (_message, _options, ...items) => items[0],
 			onDidChangeActiveTextEditor: listen('editor'),
+			onDidChangeVisibleTextEditors: listen('visibleEditors'),
 			onDidChangeTextEditorSelection: listen('selection'),
 			onDidChangeTextEditorVisibleRanges: listen('visibleRanges'),
 			createTextEditorDecorationType: () => ({ dispose() {} }),
-			createStatusBarItem: () => {
-				const item = { visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
+			createStatusBarItem: (alignment, priority) => {
+				const item = { alignment, priority, visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
 				statusItems.push(item);
 				return item;
 			},
 			showQuickPick: async items => items[0],
-			createTreeView: () => ({ dispose() {} }),
+			createTreeView: (_id, options) => { treeProvider = options.treeDataProvider; return { dispose() {} }; },
 		},
 		commands: { executeCommand: async (name, ...args) => commands.get(name)?.(...args), registerCommand: (name, callback) => {
 			commands.set(name, callback);
@@ -124,6 +148,7 @@ function createHost({ bookPath = '/books/example.txt', history = true, title = '
 		activate: () => load(path.join(root, 'extension.js')).activate(context),
 		open: () => commands.get('novel-look.openWebView')(),
 		commands, messages, opened, reads, dirs, workspaceFs, state, statusItems, vscode, events,
+		tree: () => treeProvider,
 		context, settings, secrets,
 		loadModule: name => load(require.resolve(path.join(root, name))),
 		reader: () => load(path.join(root, 'reader/index.js')),
@@ -134,7 +159,7 @@ suite('Shortcut startup regression', () => {
 	test('Alt+S explicitly activates the extension on the minimum supported VS Code', () => {
 		const manifest = require('../package.json');
 		const binding = manifest.contributes.keybindings.find(item => item.key === 'alt+s');
-		assert.strictEqual(binding.command, 'novel-look.openWebView');
+		assert.strictEqual(binding.command, 'novel-look.openBook');
 		assert.ok(manifest.activationEvents.includes('onCommand:' + binding.command));
 	});
 
@@ -211,7 +236,7 @@ suite('Shortcut startup regression', () => {
 		await host.activate();
 		await host.open();
 		assert.strictEqual(host.opened.length, 0);
-		assert.ok(host.messages.includes('未找到对应的章节'));
+		assert.ok(host.messages.some(message => message.includes('未找到对应的章节')));
 	});
 });
 

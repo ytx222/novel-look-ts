@@ -1,12 +1,13 @@
 import chardet from 'chardet';
 import iconv from 'iconv-lite';
+import { setImmediate } from 'timers';
 
 /**
  * 自动识别buffer内容的编码,并转换成对应字符串
  * @return {String}
  */
 //buffer: Buffer
-export default function (buffer: Uint8Array): string {
+export default async function (buffer: Uint8Array): Promise<string> {
 	//Uint8Array
 	let det = { fRawInput: buffer, fRawLength: buffer.length };
 	if (det.fRawLength > 1024 * 128) {
@@ -39,7 +40,18 @@ export default function (buffer: Uint8Array): string {
 	// console.warn(t);
 	// console.time('转换编码耗时');
 	// 将buffer转换为指定编码格式
-	let s = iconv.decode(Buffer.from(buffer), t);
+	const chunkSize = 256 * 1024;
+	if (buffer.length <= chunkSize) return iconv.decode(Buffer.from(buffer), t);
+	// 流式解码保留跨块的多字节字符；块之间让出事件循环，避免整书转换阻塞阅读操作。
+	const decoder = iconv.getDecoder(t);
+	const parts: string[] = [];
+	for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+		await new Promise<void>(resolve => setImmediate(resolve));
+		parts.push(decoder.write(Buffer.from(buffer.buffer, buffer.byteOffset + offset, Math.min(chunkSize, buffer.length - offset))));
+	}
+	const tail = decoder.end();
+	if (tail) parts.push(tail);
+	let s = parts.join('');
 
 	// 转为UTF-8
 	// s = iconv.encode(s, 'UTF-8').toString();

@@ -1,10 +1,13 @@
-import { getFileName, readFile } from '../file/fileUtil';
+import { getFileName } from '../file/fileUtil';
+import decode from '../file/encoding';
 import { splitBookChapters } from '../split';
-import { getExtensionUri, getStateDefault, setState, setSync } from '../util/util';
+import { getExtensionUri, getStateDefault, setState } from '../util/util';
 import * as vscode from 'vscode';
 import { Chapter, ChapterGroup } from './Chapter';
 import { lastChapter } from './TreeViewProvider';
 import { createHash } from 'crypto';
+import { clearTimeout } from 'timers';
+import { getProgressKey } from '../sync/progress';
 /**
  * 书
  */
@@ -22,8 +25,13 @@ export class Book extends vscode.TreeItem {
 	readList: number[] = [];
 	timer?: NodeJS.Timeout;
 	type = 'book' as const;
-	/** 同一个 Book 实例只计算一次哈希；书架刷新创建新实例后自然重新计算。 */
+	source = 'local' as const;
+	/** 已读状态与进度使用同一书籍身份，不受分类路径或同名书影响。 */
+	private readKey?: string;
+	/** 复用最近一次读到的字节哈希，补读正文时重新校验。 */
 	private contentHash?: Promise<string>;
+	/** 翻页补读和切章共用一次读取，避免重复解码整本书。 */
+	private contentLoading?: Promise<void>;
 	/**
 	 * 创建一本书
 	 * @param  label 名称
@@ -32,7 +40,7 @@ export class Book extends vscode.TreeItem {
 	constructor(uri: vscode.Uri) {
 		super(getFileName(uri));
 		this.label = getFileName(uri);
-		this.contextValue = 'novelLookBookItem';
+		this.contextValue = 'novelLookLocalBook';
 		this.tooltip = `${this.label}`;
 		this.collapsibleState = 1; // 可展开,未展开
 		// this.description = this.version;
@@ -47,7 +55,6 @@ export class Book extends vscode.TreeItem {
 		this.txt = ''; //文件内容,暂时留空
 
 		// 已读章节
-		this.readList = getStateDefault<number[]>('book_' + this.label, []);
 		// console.warn(this.label);
 		// console.warn(this.readList);
 	}
@@ -55,9 +62,13 @@ export class Book extends vscode.TreeItem {
 	/** 按需计算并复用 TXT 原始字节哈希；并发请求共享首次读取，失败时允许重试。 */
 	getContentHash(): Promise<string> {
 		if (this.contentHash) return this.contentHash;
+		if (this.contentLoading) return this.contentLoading.then(() => this.getContentHash());
 		const hash = Promise.resolve(vscode.workspace.fs.readFile(vscode.Uri.file(this.fullPath)))
 			.then(data => createHash('sha256').update(data).digest('hex'))
-			.catch(error => { this.contentHash = undefined; throw error; });
+			.catch(error => {
+				if (this.contentHash === hash) this.contentHash = undefined;
+				throw error;
+			});
 		this.contentHash = hash;
 		return hash;
 	}
@@ -66,26 +77,10 @@ export class Book extends vscode.TreeItem {
 		return await this.getChapterList();
 	}
 
-	// 获取这本书的章节内容,这个是获取章节列表的最佳方式
 	async getChapterList() {
-		// console.log(`getChapterList==${this.label}`);
-		// console.time('获取章节内容时间');
 		await this.getContent();
-		let arr = splitBookChapters(this.txt);
-		//FIXME: 类型修改
-		this.chapterList = arr.map(
-			(
-				t: {
-					s: string;
-					i: number;
-					txtIndex: number;
-					size: number;
-				},
-				i: number
-			) => {
-				return new Chapter(this, t.s, t.i, t.txtIndex, t.size, !!this.readList[i] || false);
-			}
-		);
+		if (this.readKey) this.readList = getStateDefault<number[]>(this.readKey, []);
+		for (const chapter of this.chapterList) chapter.isRead = !!this.readList[chapter.i];
 		// console.timeEnd('获取章节内容时间');
 
 		// 如果需要隐藏已读章节
@@ -103,33 +98,51 @@ export class Book extends vscode.TreeItem {
 		return this.chapterList;
 	}
 
+	/** 文本换版后只按唯一章名定位，避免把旧目录下标用于新正文。 */
+	resolveChapter(chapter: Chapter): Chapter | undefined {
+		if (this.chapterList[chapter.i] === chapter) return chapter;
+		const matches = this.chapterList.filter(candidate => candidate.label === chapter.label);
+		return matches.length === 1 ? matches[0] : undefined;
+	}
+
 	//
 	/**
 	 * 获取这本书的内容,为了节省内存,设置计时器在多少时间后删除文本(自动回收)
 	 * 重复调用这个方法可以重置这个时间
 	 */
-	async getContent() {
-		try {
-			if (this.timer) {
-				clearInterval(this.timer);
+	getContent(): Promise<void> {
+		if (this.timer) clearTimeout(this.timer);
+		this.timer = setTimeout(() => this.clearTxt(), 1000 * 60 * 10);
+		if (this.txt) return Promise.resolve();
+		if (this.contentLoading) return this.contentLoading;
+		const uri = vscode.Uri.file(this.fullPath);
+		this.contentLoading = Promise.resolve(vscode.workspace.fs.readFile(uri)).then(async bytes => {
+			const hash = createHash('sha256').update(bytes).digest('hex');
+			const txt = await decode(bytes);
+			const readKey = 'bookRead:' + getProgressKey(getFileName(uri, true), hash);
+			if (this.readKey !== readKey) {
+				const entries = splitBookChapters(txt);
+				const hasPreface = txt.slice(0, entries[0].txtIndex + entries[0].size).trim().length > 0;
+				const directoryCount = entries.length - (hasPreface ? 0 : 1);
+				const readList = getStateDefault<number[]>(readKey, []);
+				this.chapterList = entries.map((entry, index) => {
+					const chapter = new Chapter(this, entry.s, entry.i, entry.txtIndex, entry.size, !!readList[entry.i]);
+					chapter.directoryIndex = index + (hasPreface ? 1 : 0);
+					chapter.directoryCount = directoryCount;
+					return chapter;
+				});
+				this.readKey = readKey;
+				this.readList = readList;
 			}
-			//10分钟后清除这本书
-			this.timer = setTimeout(() => {
-				this.clearTxt();
-			}, 1000 * 60 * 10);
-			if (this.txt) {
-				return;
-			}
-			// console.time();
-			//TODO:
-			this.txt = (await readFile(vscode.Uri.file(this.fullPath), { checkEncoding: true })) as string;
-			// console.timeEnd();
-		} catch (error) {
+			this.txt = txt;
+			this.contentHash = Promise.resolve(hash);
+		}).catch(error => {
 			console.error(error);
 			vscode.window.showInformationMessage('获取书内容失败,错误信息已打印到控制台');
 			// 让阅读入口终止本次打开，保留已保存的阅读进度。
 			throw error;
-		}
+		}).finally(() => { this.contentLoading = undefined; });
+		return this.contentLoading;
 	}
 
 	/**
@@ -138,22 +151,16 @@ export class Book extends vscode.TreeItem {
 	 */
 	setReadChapter(i: number) {
 		this.readList[i] = 1; //数据转化为json,所以1应该比true更合适
-		setState('book_' + this.label, this.readList);
+		if (this.readKey) void setState(this.readKey, this.readList);
 		// console.warn(this.readList);
 		// TODO:
-		setSync(
-			...[
-				// 设置需要同步的缓存key
-			'book_' + this.label,
-			'lastOpenChapter',
-			'isShowReadChapter',
-		]
-		);
+		// 已读属于本机书籍身份；绝对路径进度不交给 Settings Sync。
 	}
 
-	clearReadChapter() {
+	async clearReadChapter() {
+		if (!this.readKey) await this.getChapterList();
 		this.readList = [];
-		setState('book_' + this.label, []);
+		if (this.readKey) await setState(this.readKey, []);
 	}
 
 	clearTxt() {

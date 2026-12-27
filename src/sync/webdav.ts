@@ -130,6 +130,7 @@ export class WebDavClient {
 	/** Depth:1 列出远端目录的直接子项，只接受位于该目录下的安全名称。 */
 	async listDirectory(resource: string): Promise<{ name: string; isDirectory: boolean }[]> {
 		const response = await this.request('PROPFIND', resource, undefined, { Depth: '1' });
+		if (response.status === 404) return [];
 		this.check(response, [207]);
 		const parent = new URL(this.base.toString());
 		parent.pathname += [...this.folder, ...resource.split('/')].map(encodeURIComponent).join('/') + '/';

@@ -60,9 +60,21 @@ export async function getWebViewHtml() {
 	// 要拷贝到的地址的目录
 	const targetDirSrc = vscode.Uri.joinPath(uri, getTargetStaticDir());
 	const file = vscode.Uri.joinPath(dirSrc, 'webView.html');
+	let complete = await util.isDir(targetDirSrc);
+	if (complete) {
+		// 目录存在不代表上次复制成功，检查运行必需的每个文件后才能复用。
+		for (const resource of await util.readDir(dirSrc)) {
+			try { await _fs.stat(vscode.Uri.joinPath(targetDirSrc, resource.path.slice(dirSrc.path.length))); }
+			catch (error) {
+				if ((error as vscode.FileSystemError).code !== 'FileNotFound') throw error;
+				complete = false;
+				break;
+			}
+		}
+	}
 	// 开发环境,始终从拓展目录(开发目录)拷贝一份最新的文件
 	// 正式环境,则判断文件不存在时拷贝一份
-	if (config.env === 'dev' || !(await util.isDir(targetDirSrc))) {
+	if (config.env === 'dev' || !complete) {
 		await copyDir(dirSrc, targetDirSrc);
 	}
 
@@ -70,6 +82,8 @@ export async function getWebViewHtml() {
 }
 
 async function refreshStaticFile() {
+	// 先走阅读器的保存和收尾，再替换资源并恢复，避免直接销毁页面丢位置。
+	await vscode.commands.executeCommand('novel-look.hideReader');
 	// 拓展安装目录()
 	const dirSrc = vscode.Uri.joinPath(context.extensionUri, staticDir);
 	// 要拷贝到的地址的目录
@@ -79,8 +93,7 @@ async function refreshStaticFile() {
 	console.log('刷新完成');
 
 	// 重启视图
-	closeWebView();
-	vscode.commands.executeCommand('novel-look.openWebView');
+	await vscode.commands.executeCommand('novel-look.openWebView');
 }
 
 /**
@@ -116,7 +129,7 @@ function openExplorer(url = uri.fsPath) {
  * 打开资源管理器-webView文件所在的目录
  */
 async function openWebViewDir() {
-	const folder = vscode.Uri.joinPath(uri, staticDir);
+	const folder = vscode.Uri.joinPath(uri, getTargetStaticDir());
 	await _fs.createDirectory(folder);
 	return openExplorer(folder.fsPath);
 }

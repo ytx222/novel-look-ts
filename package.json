@@ -2,7 +2,7 @@
 	"name": "novel-look-ts",
 	"displayName": "novel-look2",
 	"description": "支持高度自定义操作的看(mo)书(yu)插件,主打高性能,主题定制(默认vscode主题)",
-	"version": "2.1.11",
+	"version": "2.2.3",
 	"keywords": [
 		"novel",
 		"摸鱼",
@@ -48,7 +48,18 @@
 		"onCommand:novel-look.uploadBookItem",
 		"onCommand:novel-look.downloadBookItem",
 		"onCommand:novel-look.syncProgressNow",
-		"onCommand:novel-look.clearWebDAVPassword"
+		"onCommand:novel-look.clearWebDAVPassword",
+		"onCommand:novel-look.openBook",
+		"onCommand:novel-look.chooseReaderMode",
+		"onCommand:novel-look.refreshCloudBooks",
+		"onCommand:novel-look.downloadAndRead",
+		"onCommand:novel-look.showCommentExample",
+		"onCommand:novel-look.nextScreen",
+		"onCommand:novel-look.prevScreen",
+		"onCommand:novel-look.focusReadingKeys",
+		"onCommand:novel-look.configureReading",
+		"onCommand:novel-look.showReadingActions",
+		"onCommand:novel-look.goToReadingLine"
 	],
 	"main": "./dist/extension.js",
 	"contributes": {
@@ -243,7 +254,26 @@
 					"default": 45,
 					"minimum": 10,
 					"maximum": 120,
-					"description": "状态栏每次显示的最大字符数，长行会分段；注释阅读可通过占位符显示完整行。"
+					"description": "状态栏每次显示的最大字符数，长行会分段；原编辑器 comment read 未单独设置字符数时也使用此值。"
+				},
+				"novelLook.reader.commentScrollLines": {
+					"type": "integer",
+					"default": 0,
+					"minimum": 0,
+					"description": "注释阅读每次向前／向后翻多行的行数。0 表示按当前连续正文占位符的数量翻动。原编辑器按分段后的显示行翻动，只读预览按原正文行翻动；单行命令始终只翻一行。修改后立即生效。"
+				},
+				"novelLook.reader.commentMaxCharacters": {
+					"type": "integer",
+					"default": 0,
+					"minimum": 0,
+					"description": "原编辑器 comment read 每个正文占位符最多显示的字符数，长段落自动分段并依次填入连续占位符。0 或未配置时沿用 reader.maxCharacters。只读预览不受此项影响。修改后立即生效。"
+				},
+				"novelLook.reader.commentDisplay": {
+					"type": "string",
+					"enum": ["editor", "preview"],
+					"enumDescriptions": ["直接在原编辑器显示，不打开新标签；长段落按字符数分段，依次显示在连续正文占位符中。", "在只读预览标签中显示，长行自动换行。"],
+					"default": "editor",
+					"description": "注释阅读的显示位置，两种方式均不修改源文件。修改后立即生效。"
 				},
 				"novelLook.webdav.enabled": {
 					"type": "boolean",
@@ -282,6 +312,24 @@
 					"maximum": 500,
 					"description": "单本书手动上传或下载的大小上限（MB）；云端书籍不会自动下载。",
 					"scope": "machine"
+				},
+				"novelLook.reader.commentKeyboardFocus": {
+					"type": "string",
+					"enum": [
+						"controls",
+						"editor"
+					],
+					"enumDescriptions": [
+						"显示注释阅读时将键盘焦点放到阅读控件，WASD 等按键用于阅读，不在源码中启动输入法组字；点击源码可继续编辑。",
+						"键盘焦点留在编辑器；中文输入法组字期间按键交给输入法。"
+					],
+					"default": "controls",
+					"description": "comment read 的键盘焦点。通过 Read: Focus keys 可随时进入阅读按键状态。"
+				},
+				"novelLook.reader.singleKeyShortcuts": {
+					"type": "boolean",
+					"default": true,
+					"description": "启用 comment read / bar read 的字母、数字和方向键阅读快捷键。关闭后仍可使用 Alt 组合键及状态栏按钮；自定义绑定可在 Read: Settings 中进入。"
 				}
 			}
 		},
@@ -290,16 +338,6 @@
 			"zenMode.showTabs": "none"
 		},
 		"commands": [
-			{
-				"command": "novel-look.helloWorld",
-				"category": "小说阅读",
-				"title": "Hello World11111"
-			},
-			{
-				"command": "novel-look.test",
-				"category": "小说阅读",
-				"title": "test"
-			},
 			{
 				"command": "novel-look.refreshFile",
 				"category": "小说阅读",
@@ -315,13 +353,13 @@
 				"command": "novel-look.openExplorer",
 				"category": "小说阅读",
 				"icon": "img/folder-open.png",
-				"title": "打开文件目录"
+				"title": "打开本地书架目录"
 			},
 			{
 				"command": "novel-look.openWebViewDir",
 				"category": "小说阅读",
 				"icon": "",
-				"title": "打开webView文件目录"
+				"title": "打开当前阅读页资源目录"
 			},
 			{
 				"command": "novel-look.showChapter",
@@ -330,13 +368,13 @@
 			},
 			{
 				"command": "novel-look.closeWebView",
-				"category": "小说阅读",
-				"title": "关闭窗口"
+				"category": "Read",
+				"title": "Close read"
 			},
 			{
 				"command": "novel-look.openWebView",
-				"category": "小说阅读",
-				"title": "打开窗口"
+				"category": "Read",
+				"title": "Read"
 			},
 			{
 				"command": "novel-look.showReadChapter",
@@ -356,70 +394,49 @@
 				"title": "清空已读章节"
 			},
 			{
-				"command": "extension.sayHello",
-				"title": "Hello World22222",
-				"category": "小说阅读",
-				"icon": {
-					"light": "path/to/light/icon.png",
-					"dark": "path/to/dark/icon.png"
-				}
-			},
-			{
-				"command": "novel-look.sayHello",
-				"category": "小说阅读",
-				"icon": "img/refresh.png",
-				"title": "删除"
-			},
-			{
 				"command": "novel-look.openStatusBar",
-				"category": "小说阅读",
-				"title": "在状态栏阅读"
+				"category": "Read",
+				"title": "Bar read"
 			},
 			{
 				"command": "novel-look.openComment",
-				"category": "小说阅读",
-				"title": "在编辑器注释中阅读"
+				"category": "Read",
+				"title": "Comment read"
 			},
 			{
 				"command": "novel-look.toggleReader",
-				"category": "小说阅读",
-				"title": "显示或隐藏阅读"
+				"category": "Read",
+				"title": "Toggle read"
 			},
 			{
 				"command": "novel-look.hideReader",
-				"category": "小说阅读",
-				"title": "隐藏所有阅读视图"
+				"category": "Read",
+				"title": "Hide read"
 			},
 			{
 				"command": "novel-look.nextLine",
-				"category": "小说阅读",
-				"title": "阅读下一行"
+				"category": "Read",
+				"title": "Next line / segment"
 			},
 			{
 				"command": "novel-look.prevLine",
-				"category": "小说阅读",
-				"title": "阅读上一行"
+				"category": "Read",
+				"title": "Previous line / segment"
 			},
 			{
 				"command": "novel-look.selectReadingChapter",
-				"category": "小说阅读",
-				"title": "选择阅读章节"
+				"category": "Read",
+				"title": "Contents"
 			},
 			{
 				"command": "novel-look.nextChapter",
-				"category": "小说阅读",
-				"title": "阅读下一章"
+				"category": "Read",
+				"title": "Next chapter"
 			},
 			{
 				"command": "novel-look.prevChapter",
-				"category": "小说阅读",
-				"title": "阅读上一章"
-			},
-			{
-				"command": "novel-look.importBooks",
-				"category": "小说阅读",
-				"title": "导入 TXT 书籍",
-				"icon": "$(add)"
+				"category": "Read",
+				"title": "Previous chapter"
 			},
 			{
 				"command": "novel-look.configureWebDAV",
@@ -456,16 +473,76 @@
 				"command": "novel-look.clearWebDAVPassword",
 				"category": "小说阅读",
 				"title": "删除本机 WebDAV 密码"
+			},
+			{
+				"command": "novel-look.openBook",
+				"category": "Read",
+				"title": "Continue reading",
+				"icon": "$(book)"
+			},
+			{
+				"command": "novel-look.chooseReaderMode",
+				"category": "Read",
+				"title": "Read mode"
+			},
+			{
+				"command": "novel-look.refreshCloudBooks",
+				"category": "小说阅读",
+				"title": "刷新云书籍",
+				"icon": "$(cloud)"
+			},
+			{
+				"command": "novel-look.downloadAndRead",
+				"category": "小说阅读",
+				"title": "下载后阅读"
+			},
+			{
+				"command": "novel-look.showCommentExample",
+				"category": "Read",
+				"title": "Comment read example"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"category": "Read",
+				"title": "Comment read: next lines",
+				"enablement": "novelLook.inlineReading && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"category": "Read",
+				"title": "Comment read: previous lines",
+				"enablement": "novelLook.inlineReading && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.focusReadingKeys",
+				"category": "Read",
+				"title": "Focus keys"
+			},
+			{
+				"command": "novel-look.showReadingActions",
+				"category": "Read",
+				"title": "Actions"
+			},
+			{
+				"command": "novel-look.configureReading",
+				"category": "Read",
+				"title": "Settings"
+			},
+			{
+				"command": "novel-look.goToReadingLine",
+				"category": "Read",
+				"title": "Go to line",
+				"enablement": "novelLook.readerMode == webview"
 			}
 		],
 		"keybindings": [
 			{
-				"command": "novel-look.closeWebView",
+				"command": "novel-look.hideReader",
 				"key": "alt+d",
 				"mac": "alt+d"
 			},
 			{
-				"command": "novel-look.openWebView",
+				"command": "novel-look.openBook",
 				"key": "alt+s",
 				"mac": "alt+s"
 			},
@@ -507,6 +584,217 @@
 				"key": "alt+left",
 				"mac": "alt+left",
 				"when": "novelLook.inlineReading"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "alt+shift+down",
+				"mac": "alt+shift+down",
+				"when": "novelLook.inlineReading && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "alt+shift+up",
+				"mac": "alt+shift+up",
+				"when": "novelLook.inlineReading && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "w",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "up",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "[Numpad8]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "s",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "down",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "[Numpad2]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.prevChapter",
+				"key": "q",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.prevChapter",
+				"key": "[Numpad7]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.nextChapter",
+				"key": "e",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.nextChapter",
+				"key": "[Numpad9]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "a",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "left",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "[Numpad4]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "[Numpad1]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "1",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "-",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevScreen",
+				"key": "[NumpadSubtract]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "d",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "right",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "[Numpad6]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "[Numpad3]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "2",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "shift+=",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.nextScreen",
+				"key": "[NumpadAdd]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == comment"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "a",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "left",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "[Numpad4]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "[Numpad1]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "1",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "-",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.prevLine",
+				"key": "[NumpadSubtract]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "d",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "right",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "[Numpad6]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "[Numpad3]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "2",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "shift+=",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.nextLine",
+				"key": "[NumpadAdd]",
+				"when": "novelLook.inlineReading && config.novelLook.reader.singleKeyShortcuts && (editorTextFocus || statusBarFocused) && !suggestWidgetVisible && !renameInputVisible && !inSnippetMode && !isComposing && novelLook.readerMode == statusBar"
+			},
+			{
+				"command": "novel-look.hideReader",
+				"key": "alt+d",
+				"mac": "alt+d",
+				"args": {
+					"focusEditor": true
+				},
+				"when": "novelLook.inlineReading && statusBarFocused"
 			}
 		],
 		"menus": {
@@ -552,11 +840,6 @@
 					"group": "reading"
 				},
 				{
-					"command": "novel-look.importBooks",
-					"when": "view == novelLookTreeView",
-					"group": "navigation"
-				},
-				{
 					"command": "novel-look.configureWebDAV",
 					"when": "view == novelLookTreeView",
 					"group": "webdav"
@@ -575,26 +858,67 @@
 					"command": "novel-look.clearWebDAVPassword",
 					"when": "view == novelLookTreeView",
 					"group": "webdav"
+				},
+				{
+					"command": "novel-look.refreshCloudBooks",
+					"when": "view == novelLookTreeView",
+					"group": "navigation"
+				},
+				{
+					"command": "novel-look.configureReading",
+					"when": "view == novelLookTreeView"
 				}
 			],
 			"view/item/context": [
 				{
 					"command": "novel-look.uploadBookItem",
-					"when": "view == novelLookTreeView && viewItem == novelLookBookItem",
+					"when": "view == novelLookTreeView && (viewItem == novelLookLocalBook || viewItem == novelLookLocalDirectory)",
 					"group": "webdav"
 				},
 				{
 					"command": "novel-look.downloadBookItem",
-					"when": "view == novelLookTreeView && viewItem == novelLookBookItem",
+					"when": "view == novelLookTreeView && (viewItem == novelLookRemoteBook || viewItem == novelLookRemoteDirectory || viewItem == novelLookRemoteRoot)",
 					"group": "webdav"
 				},
 				{
-					"command": "novel-look.clearReadChapter",
-					"when": "view == novelLookTreeViewk"
+					"command": "novel-look.openBook",
+					"when": "view == novelLookTreeView && viewItem == novelLookLocalBook",
+					"group": "inline"
 				},
 				{
-					"command": "novel-look.showChapter",
-					"when": "view == novelLookTreeViewk"
+					"command": "novel-look.openBook",
+					"when": "view == novelLookTreeView && viewItem == novelLookLocalBook",
+					"group": "reading@0"
+				},
+				{
+					"command": "novel-look.chooseReaderMode",
+					"when": "view == novelLookTreeView && (viewItem == novelLookLocalBook || viewItem == novelLookChapter)",
+					"group": "reading@1"
+				},
+				{
+					"command": "novel-look.openWebView",
+					"when": "view == novelLookTreeView && (viewItem == novelLookLocalBook || viewItem == novelLookChapter)",
+					"group": "reading@2"
+				},
+				{
+					"command": "novel-look.openStatusBar",
+					"when": "view == novelLookTreeView && (viewItem == novelLookLocalBook || viewItem == novelLookChapter)",
+					"group": "reading@3"
+				},
+				{
+					"command": "novel-look.openComment",
+					"when": "view == novelLookTreeView && (viewItem == novelLookLocalBook || viewItem == novelLookChapter)",
+					"group": "reading@4"
+				},
+				{
+					"command": "novel-look.downloadAndRead",
+					"when": "view == novelLookTreeView && viewItem == novelLookRemoteBook",
+					"group": "reading"
+				},
+				{
+					"command": "novel-look.clearReadChapter",
+					"when": "view == novelLookTreeView && viewItem == novelLookLocalBook",
+					"group": "history"
 				}
 			]
 		},
@@ -619,7 +943,7 @@
 		"viewsWelcome": [
 			{
 				"view": "novelLookTreeView",
-				"contents": "您还没有电子书，请导入 TXT 文件\n[导入书籍](command:novel-look.importBooks)\n[配置 WebDAV 同步](command:novel-look.configureWebDAV)"
+				"contents": "打开本地书架目录放入 TXT，或展开云书籍下载后阅读\n[打开本地书架目录](command:novel-look.openExplorer)\n[配置 WebDAV](command:novel-look.configureWebDAV)"
 			}
 		]
 	},

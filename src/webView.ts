@@ -10,7 +10,7 @@ import {
 } from "./util/util";
 import { treeViewCommands } from "./treeView/TreeViewProvider";
 import { getTargetStaticDir } from "./file/file";
-import { ReaderPage, ReadingPosition, updateReadingPosition, mode, hideReader } from "./reader";
+import { ReaderPage, ReadingPosition, updateReadingPosition, mode, hideReader, currentPage, visible } from "./reader";
 
 /** 面板尚未 ready 时暂存的最后一个阅读页面，ready 后由 initWebView 展示。 */
 let latestPage: ReaderPage | undefined;
@@ -59,6 +59,23 @@ export async function showChapter(data: ReaderPage) {
 	if (pageReady) await postMsg('showChapter', data);
 }
 
+/** 当前章节内按正文行号跳转；弹窗期间换章或隐藏后，旧输入不能覆盖新会话。 */
+export async function goToReadingLine() {
+	if (!visible || mode !== 'webview' || !currentPage || !panel || !pageReady) return;
+	const page = currentPage;
+	const line = await vscode.window.showInputBox({
+		title: 'Read: Go to line',
+		prompt: `正文行号（1–${page.list.length}）`,
+		value: String(page.position.lineOffset + 1),
+		validateInput: value => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= page.list.length ? undefined : `请输入 1–${page.list.length} 的整数`,
+	});
+	if (line === undefined || !/^\d+$/.test(line) || Number(line) < 1 || Number(line) > page.list.length) return;
+	if (!visible || mode !== 'webview' || currentPage?.sessionId !== page.sessionId || !panel || !pageReady) return;
+	const position = { lineOffset: Number(line) - 1, characterOffset: 0 };
+	await updateReadingPosition(page.sessionId, position);
+	if (visible && mode === 'webview' && currentPage?.sessionId === page.sessionId) await postMsg('goToLine', { sessionId: page.sessionId, position });
+}
+
 /** 切章、切模式或关闭前，请存活的页面上报最终位置；最多等待 250 毫秒。 */
 export async function flushProgress() {
 	if (!panel || !pageReady) return;
@@ -89,7 +106,7 @@ export async function createWebView() {
 
 	panel = vscode.window.createWebviewPanel(
 		"novel", // 标识webview的类型。在内部使用
-		"阅读", // 标题
+		"read", // 标题
 		vscode.ViewColumn.Active, // 编辑器列以显示新的webview面板。
 		{
 			// enableCommandUris: true,
@@ -112,7 +129,12 @@ export async function createWebView() {
 	panel.onDidDispose(onDidDispose, null, content.subscriptions);
 	// 消息事件
 	webview.onDidReceiveMessage(onMessage, null, content.subscriptions);
-	webview.html = await getWebviewContent(uri);
+	try { webview.html = await getWebviewContent(uri); }
+	catch (error) {
+		// 资源读取或复制失败时销毁空面板，让打开入口显示明确的失败消息。
+		panel.dispose();
+		throw error;
+	}
 	// 初始化完成后,设置style
 	// initWebView();
 	// 此方法结束后会继续执行showChapter
@@ -214,6 +236,7 @@ type scrollInfo = {
 // }
 /** Webview 消息处理器表，键名对应前端发送的消息类型。 */
 export let webViewMessageHandlers = {
+	goToLine: goToReadingLine,
 	/** 根据页面请求切换章节；等待旧进度完成保存。 */
 	async chapterToggle(type: chapterToggleType) {
 		console.log("chapterToggle执行", type);

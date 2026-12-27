@@ -39,11 +39,11 @@ export interface FileTreeItem {
  */
 export async function readBookDirTerr(uri: vscode.Uri, root = true, ): Promise<FileTreeItem[]> {
 	// 每次递归调用时只获取一次
-	// if (root) {
-	// 	ignoreDir = config.getNovelLookSetting<String[]>('ignoreDir', ['tmp', 'static']);
-	// 	ignoreFileName = config.getNovelLookSetting<String[]>('ignoreFileName', []);
-	// 	novelName = new RegExp(config.getNovelLookSetting('match.novelName', ''));
-	// }
+	if (root) {
+		ignoreDir = config.getNovelLookSetting<String[]>('ignoreDir', ['tmp', 'static']);
+		ignoreFileName = config.getNovelLookSetting<String[]>('ignoreFileName', []);
+		novelName = new RegExp(config.getNovelLookSetting('match.novelName', ''));
+	}
 	// 所有目录项
 	const items: dir[] = await getDir(uri);
 
@@ -55,7 +55,7 @@ export async function readBookDirTerr(uri: vscode.Uri, root = true, ): Promise<F
 		if (type === vscode.FileType.Directory) {
 			// 满足排除条件
 			if (ignoreDir.includes(name)) continue;
-			let child = await readBookDirTerr(Uri.joinPath(uri, name));
+			let child = await readBookDirTerr(Uri.joinPath(uri, name), false);
 			arr.push({ item: Uri.joinPath(uri, name), type, child });
 		} else if (type === vscode.FileType.File) {
 			// 满足小说名判断正则 并且不在忽略文件名列表中
@@ -178,6 +178,7 @@ export async function writeFile(path: vscode.Uri, content: string | Uint8Array, 
 		await _fs.writeFile(path, content);
 	} catch (error) {
 		console.error(error);
+		throw error;
 	}
 
 	// fs.writeFile(_path, content, async function (err) {

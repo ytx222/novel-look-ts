@@ -63,12 +63,15 @@ export function splitBookChapters(s: string): splitChapterInfo[] {
 	// 因为头部这两个字,txtIndex要-2,size+2(因为字符串截取)
 	// (t && t.index + 2) || 2  直接赋值为文件长度,如果后面有内容,则覆盖,没有则直接显示头部
 	const arr: splitChapterInfo[] = [
-		{ txtIndex: -2, s: "头部", i: 0, size: s.length },
+		// 无章名时也补回虚拟“头部”的两字偏移，确保正文末尾不会被截掉。
+		{ txtIndex: -2, s: "头部", i: 0, size: s.length + 2 },
 	];
 	let i = 0;
 	let lastItem = arr[0];
 	if (t) {
 		do {
+			// exec 的空匹配不会推进 lastIndex，直接拒绝可避免自定义规则让阅读器死循环。
+			if (!t[0].length) throw new Error('分章正则不能匹配空字符串，请调整规则后刷新书架');
 			const item = {
 				// 这里获取到的会包含\t\r\n 但是为了保证字符index不出现偏差,需要保存
 				// FIXME: 后续优化

@@ -11,7 +11,7 @@ export class BookDir extends vscode.TreeItem {
 		super(getFileName(item.item));
 		this.label = this.tooltip = getFileName(item.item);
 		this.fullPath = item.item.fsPath;
-		this.contextValue = 'novelLookBookItem';
+		this.contextValue = 'novelLookLocalDirectory';
 		this.collapsibleState = 1; // 可展开,未展开
 		this.iconPath = vscode.Uri.joinPath(getExtensionUri(), 'img/dir.png');
 
@@ -19,6 +19,7 @@ export class BookDir extends vscode.TreeItem {
 		this.child = item.child || [];
 	}
 	type = 'dir' as const;
+	source = 'local' as const;
 	/** 本地书架目录路径，供右键上传和下载定位。 */
 	fullPath: string;
 	child: FileTreeItem[] = [];

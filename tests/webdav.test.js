@@ -61,9 +61,9 @@ suite('WebDAV book and progress sync', function () {
 		host.book = filename => new (host.loadModule('treeView/Book').Book)(host.vscode.Uri.file(path.join(dir, filename)));
 		host.syncProgress = (filename, dav = client(), options = {}) => host.loadModule('sync/progress').syncReadingProgress(dav, host.context, host.book(filename), options);
 		host.upload = (filename, dav = client(), limit = maxBytes, type = 'book') => host.loadModule('sync/library').uploadBookItem(
-			dav, host.context, { fullPath: path.join(dir, filename), type }, limit);
+			dav, host.context, { source: 'local', fullPath: path.join(dir, filename), type }, limit);
 		host.download = (filename, dav = client(), limit = maxBytes, type = 'book') => host.loadModule('sync/library').downloadBookItem(
-			dav, host.context, { fullPath: path.join(dir, filename), type }, limit);
+			dav, host.context, { source: 'remote', relativePath: filename, type }, limit);
 		host.sync = async (dav = client()) => {
 			const last = host.state.get('lastOpenChapter');
 			const reading = last && last.fullPath.startsWith(dir + path.sep)
@@ -208,7 +208,7 @@ suite('WebDAV book and progress sync', function () {
 		assert.strictEqual(a.state.get('lastOpenChapter').bookHash, digest(text + '\nchanged'));
 	});
 
-	test('Book reuses one hash without stat until a new Book instance is created', async () => {
+	test('hash-only lookup reuses the last hash without stat or another read', async () => {
 		const a = await device('hash-cache', { 'example.txt': text });
 		const book = a.book('example.txt');
 		let reads = 0;
@@ -318,8 +318,8 @@ suite('WebDAV book and progress sync', function () {
 		const before = requests.length;
 		const result = await target.download('分类', client(), maxBytes, 'dir');
 		assert.strictEqual(result.downloaded, 2);
-		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '分类/one.txt'), 'utf8'), text);
-		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '分类/子目录/two.txt'), 'utf8'), '第二本');
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/分类/one.txt'), 'utf8'), text);
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/分类/子目录/two.txt'), 'utf8'), '第二本');
 		assert.ok(requests.slice(before).every(request => !request.url.includes(encodeURIComponent('别处'))));
 		await assert.rejects(fs.stat(path.join(target.context.globalStorageUri.fsPath, '别处/other.txt')), { code: 'ENOENT' });
 	});
@@ -327,13 +327,13 @@ suite('WebDAV book and progress sync', function () {
 	test('download asks before replacing a local TXT and preserves it when skipped', async () => {
 		const source = await device('download-source', { 'same.txt': text });
 		await source.upload('same.txt');
-		const target = await device('download-target', { 'same.txt': 'local content' });
+		const target = await device('download-target', { '云同步/same.txt': 'local content' });
 		target.vscode.window.showWarningMessage = async () => '跳过已有文件';
 		assert.strictEqual((await target.download('same.txt')).downloaded, 0);
-		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, 'same.txt'), 'utf8'), 'local content');
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/same.txt'), 'utf8'), 'local content');
 		target.vscode.window.showWarningMessage = async () => '覆盖';
 		assert.strictEqual((await target.download('same.txt')).downloaded, 1);
-		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, 'same.txt'), 'utf8'), text);
+		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/same.txt'), 'utf8'), text);
 	});
 
 	test('selected item and remote href cannot escape the bookshelf directory', async () => {
@@ -352,16 +352,14 @@ suite('WebDAV book and progress sync', function () {
 		await assert.rejects(target.download('分类', dav, maxBytes, 'dir'), /目录外/);
 	});
 
-	test('book and folder tree items expose only the two TXT context actions', async () => {
-		const host = await device('menu-items', { '分类/one.txt': text });
-		const folder = new (host.loadModule('treeView/BookDir').BookDir)({
-			item: host.vscode.Uri.file(path.join(host.context.globalStorageUri.fsPath, '分类')), type: 2, child: [],
-		});
-		assert.strictEqual(host.book('分类/one.txt').contextValue, 'novelLookBookItem');
-		assert.strictEqual(folder.contextValue, 'novelLookBookItem');
-		const packageJson = require('../package.json');
-		const actions = packageJson.contributes.menus['view/item/context'].filter(item => item.when.includes('novelLookBookItem'));
-		assert.deepStrictEqual(actions.map(item => item.command), ['novel-look.uploadBookItem', 'novel-look.downloadBookItem']);
+	test('local and remote items expose transfer actions by source', async () => {
+		const manifest = require('../package.json');
+		const menus = manifest.contributes.menus['view/item/context'];
+		assert.match(menus.find(item => item.command.endsWith('.uploadBookItem')).when, /novelLookLocalBook/);
+		assert.ok(!menus.find(item => item.command.endsWith('.uploadBookItem')).when.includes('novelLookRemote'));
+		assert.match(menus.find(item => item.command.endsWith('.downloadBookItem')).when, /novelLookRemoteBook/);
+		const a = await device('wrong-source', { 'example.txt': text });
+		await assert.rejects(a.loadModule('sync/library').downloadBookItem(client(), a.context, a.book('example.txt'), maxBytes), /云书籍/);
 	});
 
 	test('identical local and remote progress does not upload or refresh its timestamp', async () => {
@@ -399,6 +397,30 @@ suite('WebDAV book and progress sync', function () {
 		await b.sync();
 		assert.strictEqual(b.state.get('lastOpenChapter').updatedAt, 300);
 		assert.strictEqual(remoteProgress('example.txt', text).characterOffset, 80);
+	});
+
+	test('a remote response for the old TXT cannot overwrite a newer local version', async () => {
+		const source = await device('old-version-source', { 'example.txt': text });
+		progress(source, 'example.txt', 200, 30);
+		await source.sync();
+		const target = await device('old-version-target', { 'example.txt': text });
+		const old = progress(target, 'example.txt', 100, 10);
+		const key = 'readingProgress:' + old.fullPath;
+		old.bookHash = digest(text);
+		const revised = { ...old, bookHash: digest(text + 'new'), i: 3, characterOffset: 0, updatedAt: 300 };
+		intercept = request => {
+			if (request.method === 'GET' && request.url === progressPath) {
+				target.state.set(key, revised);
+				target.state.set('lastOpenChapter', revised);
+			}
+			return false;
+		};
+		await target.sync();
+		assert.strictEqual(target.state.get(key), revised);
+		assert.strictEqual(target.state.get('lastOpenChapter'), revised);
+		intercept = undefined;
+		await target.syncProgress('example.txt', client(), { bookHash: old.bookHash });
+		assert.strictEqual(target.state.get(key), revised, 'a queued sync pinned to the old version must also preserve the new one');
 	});
 
 	test('failed book upload leaves no partial TXT; retry recovers', async () => {
@@ -517,7 +539,7 @@ suite('WebDAV book and progress sync', function () {
 		assert.deepStrictEqual(requests.map(r => r.method), ['PROPFIND']);
 		await a.commands.get('novel-look.syncBooksNow')();
 		assert.ok(!files.has(bookPath('example.txt')));
-		await a.commands.get('novel-look.uploadBookItem')({ fullPath: path.join(a.context.globalStorageUri.fsPath, 'example.txt'), type: 'book' });
+		await a.commands.get('novel-look.uploadBookItem')({ source: 'local', fullPath: path.join(a.context.globalStorageUri.fsPath, 'example.txt'), type: 'book' });
 		assert.ok(files.has(bookPath('example.txt')));
 		assert.ok(a.messages.some(message => message.includes('同步完成')));
 		await a.commands.get('novel-look.clearWebDAVPassword')();
@@ -540,7 +562,7 @@ suite('WebDAV book and progress sync', function () {
 		await a.commands.get('novel-look.syncBooksNow')();
 		assert.strictEqual(a.commands.get('novel-look.syncNow'), a.commands.get('novel-look.syncBooksNow'));
 		assert.ok(!files.has(bookPath('example.txt')));
-		await a.commands.get('novel-look.uploadBookItem')({ fullPath: path.join(a.context.globalStorageUri.fsPath, 'example.txt'), type: 'book' });
+		await a.commands.get('novel-look.uploadBookItem')({ source: 'local', fullPath: path.join(a.context.globalStorageUri.fsPath, 'example.txt'), type: 'book' });
 		assert.ok(files.has(bookPath('example.txt')));
 		assert.ok(!files.has(progressPath));
 		assert.strictEqual(files.get('/dav/novel-look/library.json').data.toString(), '{legacy index');
@@ -713,4 +735,111 @@ suite('WebDAV book and progress sync', function () {
 		await a.commands.get('novel-look.openExplorer')();
 		assert.strictEqual(revealed, a.context.globalStorageUri.fsPath);
 	});
+	/** 使用模拟服务配置真实同步入口，不触碰用户账号。 */
+	function connectHost(host) {
+		host.settings.set('webdav.enabled', true);
+		host.settings.set('webdav.url', url);
+		host.settings.set('webdav.username', 'fixture-user');
+		host.secrets.set(host.loadModule('sync').getWebDavSecretKey(url, 'fixture-user'), 'fixture-password');
+	}
+
+	test('empty local shelf browses remote folders and downloads selected book before reading', async () => {
+		const source = await device('cloud-source', { '分类/example.txt': text });
+		await source.upload('分类', client(), maxBytes, 'dir');
+		const target = await device('cloud-target'); connectHost(target);
+		const roots = await target.tree().getChildren();
+		const remote = roots.find(item => item.source === 'remote');
+		assert.equal(target.tree().bookMap.size, 0);
+		const folders = await remote.getChildren();
+		const books = await folders[0].getChildren();
+		assert.equal(books[0].relativePath, '分类/example.txt');
+		await target.commands.get('novel-look.downloadAndRead')(books[0]);
+		assert.equal(target.reader().currentChapter.book.fullPath, path.join(target.context.globalStorageUri.fsPath, '云同步/分类/example.txt'));
+		assert.equal(await fs.readFile(target.reader().currentChapter.book.fullPath, 'utf8'), text);
+		await target.upload('云同步/分类/example.txt');
+		assert.ok(!files.has(bookPath('云同步/分类/example.txt')));
+	});
+
+	test('switching books settles old progress and pulls the target book first', async () => {
+		const source = await device('switch-source', { 'B.txt': text });
+		progress(source, 'B.txt', 300, 60); await source.syncProgress('B.txt');
+		const target = await device('switch-target', { 'A.txt': text, 'B.txt': text }); connectHost(target);
+		await target.commands.get('novel-look.openStatusBar')(target.book('A.txt'));
+		await target.reader().moveLine(1);
+		const aProgress = { ...target.state.get('lastOpenChapter') };
+		await target.commands.get('novel-look.openStatusBar')(target.book('B.txt'));
+		assert.equal(remoteProgress('A.txt', text).lineOffset, aProgress.lineOffset);
+		assert.equal(remoteProgress('A.txt', text).characterOffset, aProgress.characterOffset);
+		assert.equal(target.reader().currentPage.position.characterOffset, 60);
+		assert.equal(target.state.get('lastOpenChapter').updatedAt, 300);
+	});
+
+	test('concurrent hide and deactivate settle once before disposing sync', async () => {
+		const target = await device('close-once', { 'example.txt': text }); connectHost(target);
+		await target.commands.get('novel-look.openStatusBar')(target.book('example.txt'));
+		await target.reader().moveLine(1);
+		const before = requests.filter(req => req.method === 'GET' && req.url === progressPath).length;
+		await Promise.all([target.reader().hideReader(), target.loadModule('extension').deactivate()]);
+		const after = requests.filter(req => req.method === 'GET' && req.url === progressPath).length;
+		assert.equal(after - before, 1);
+		assert.equal(remoteProgress('example.txt', text).characterOffset, target.state.get('lastOpenChapter').characterOffset);
+	});
+
+	test('same-name different-content books have independent read groups', async () => {
+		const target = await device('read-identity', { 'one/example.txt': text, 'two/example.txt': text + '\n第二份' });
+		const one = target.book('one/example.txt'); await one.getChapterList(); one.setReadChapter(2);
+		const two = target.book('two/example.txt'); await two.getChapterList();
+		assert.equal(two.readList[2], undefined);
+		assert.equal((await target.book('one/example.txt').getChapterList())[0].child.length, 1);
+	});
+
+	test('folder transfer continues after a failed file and preserves only failed retry targets', async () => {
+		const source = await device('partial-source', { '分类/one.txt': text, '分类/two.txt': text });
+		intercept = (req, res) => {
+			if (req.method === 'PUT' && req.url.endsWith('one.txt')) { res.writeHead(503); res.end(); return true; }
+			return false;
+		};
+		const upload = await source.upload('分类', client(), maxBytes, 'dir');
+		assert.equal(upload.uploaded, 1); assert.equal(upload.failures.length, 1);
+		assert.equal(upload.failures[0].item.fullPath, path.join(source.context.globalStorageUri.fsPath, '分类/one.txt'));
+		intercept = undefined;
+		await source.loadModule('sync/library').uploadBookItem(client(), source.context, upload.failures[0].item, maxBytes);
+		const target = await device('partial-target');
+		intercept = (req, res) => {
+			if (req.method === 'GET' && req.url.endsWith('one.txt')) { res.writeHead(503); res.end(); return true; }
+			return false;
+		};
+		const downloaded = await target.download('分类', client(), maxBytes, 'dir');
+		assert.equal(downloaded.downloaded, 1); assert.equal(downloaded.failures[0].item.relativePath, '分类/one.txt');
+		intercept = undefined;
+		await target.loadModule('sync/library').downloadBookItem(client(), target.context, downloaded.failures[0].item, maxBytes);
+		assert.equal(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/分类/one.txt'), 'utf8'), text);
+	});
+
+	test('oversized remote TXT is skipped without writing a partial local file', async () => {
+		const source = await device('large-source', { 'large.txt': text }); await source.upload('large.txt');
+		const target = await device('large-target');
+		const result = await target.download('large.txt', client(), 5);
+		assert.equal(result.skipped, 1); assert.equal(result.downloaded, 0);
+		await assert.rejects(fs.stat(path.join(target.context.globalStorageUri.fsPath, '云同步/large.txt')), { code: 'ENOENT' });
+	});
+
+	test('uploading the local cloud-download root maps only its contents to books root', async () => {
+		const source = await device('download-root', { '云同步/分类/book.txt': text, 'other.txt': 'not selected' });
+		const result = await source.upload('云同步', client(), maxBytes, 'dir');
+		assert.equal(result.uploaded, 1);
+		assert.ok(files.has(bookPath('分类/book.txt')));
+		assert.ok(!files.has(bookPath('云同步/分类/book.txt')));
+		assert.ok(!files.has(bookPath('other.txt')));
+	});
+
+	test('the selected remote root downloads TXT into cloud-download root without a path prefix', async () => {
+		const source = await device('remote-root-source', { '分类/book.txt': text });
+		await source.upload('分类', client(), maxBytes, 'dir');
+		const target = await device('remote-root-target');
+		const result = await target.download('', client(), maxBytes, 'dir');
+		assert.equal(result.downloaded, 1);
+		assert.equal(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/分类/book.txt'), 'utf8'), text);
+	});
+
 });

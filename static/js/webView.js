@@ -78,6 +78,10 @@ let fn = {
 	},
 	// 扩展端切章或关闭前请求回传当前可见位置。
 	flushProgress: flushPosition,
+	// 只对当前章节应用跳行结果，避免旧弹窗移动已经切换的章节。
+	goToLine(data) {
+		if (data.sessionId === cache.showChapter?.sessionId) setReadingPosition(data.position);
+	},
 	changeTheme,
 	// screenDirection (v) {
 	// 	// screenDirection
@@ -184,6 +188,11 @@ window.addEventListener("DOMContentLoaded", function () {
 		换章和其他需要和拓展交互的功能
 	**********************************/
 	window.onkeydown = function (e) {
+		if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !e.isComposing && e.key.toLowerCase() === 'g') {
+			e.preventDefault();
+			postMsg('goToLine');
+			return;
+		}
 		// console.log("KEY onkeyup ", e);
 		const flag = e.altKey || e.shiftKey || e.ctrlKey || e.metaKey;
 		switch (e.key.toLowerCase()) {

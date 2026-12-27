@@ -2,20 +2,22 @@ import * as vscode from 'vscode';
 import { createHash, randomBytes } from 'crypto';
 import { setTimeout, clearTimeout, setInterval, clearInterval } from 'timers';
 import { getNovelLookSetting, setNovelLookSetting } from '../config';
-import { currentChapter, onProgressSaved, onVisibilityChanged, visible } from '../reader';
+import { currentChapter, getReadingBookHash, onProgressSaved, onVisibilityChanged, visible } from '../reader';
 import { WebDavClient, validateEndpoint, directoryParts } from './webdav';
-import { uploadBookItem, downloadBookItem, BookItem } from './library';
+import { uploadBookItem, downloadBookItem, BookItem, TransferFailure } from './library';
 import { syncReadingProgress } from './progress';
 import type { Book } from '../treeView/Book';
 
 /** WebDAV 同步使用的扩展上下文。 */
 let context: vscode.ExtensionContext;
-/** 同步状态栏项目，显示最近一次同步状态。 */
-let status: vscode.StatusBarItem;
+/** 同步状态保留在功能菜单中，不再单独创建状态栏项目。 */
+const status: { text: string; tooltip?: string; command: string | vscode.Command } = { text: '$(cloud) sync', command: 'novel-look.syncProgressNow' };
 /** 复用中的 WebDAV 客户端；配置变化或停用时销毁。 */
 let client: WebDavClient | undefined;
 /** 当前正在执行的同步任务，防止并发重复同步。 */
-let pending: Promise<void> | undefined;
+let pendingProgress: Promise<void> | undefined;
+/** 手动 TXT 任务独立排队，覆盖确认不会阻塞进度和换书。 */
+let pendingTransfer: Promise<void> | undefined;
 /** 阅读暂停 30 秒后触发的延迟同步定时器。 */
 let timer: NodeJS.Timeout | undefined;
 /** 阅读期间每 3 分钟触发的周期同步定时器。 */
@@ -33,6 +35,8 @@ interface RunSyncOptions {
 	notify?: boolean;
 	/** 打开前只拉取云端进度。 */
 	pullOnly?: boolean;
+	/** 换书/关闭使用独立有界请求，不等待既有后台任务。 */
+	finalSync?: boolean;
 	/** 阅读进度所属的书，身份由书名和内容哈希决定。 */
 	book?: Book;
 	/** TXT 操作对应的选中节点及方向。 */
@@ -45,14 +49,11 @@ export function getWebDavSecretKey(endpoint: string, username: string) {
 	return 'webdav.password.' + createHash('sha256').update(validateEndpoint(endpoint).toString() + '\n' + username).digest('hex');
 }
 
-/** 初始化同步状态、事件监听和状态栏入口。 */
+/** 初始化供功能菜单读取的同步状态及阅读事件监听。 */
 export async function initializeSync(syncContext: vscode.ExtensionContext) {
 	context = syncContext;
 	if (!context.globalState.get('webdavDeviceId')) await context.globalState.update('webdavDeviceId', randomBytes(16).toString('hex'));
-	status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 5);
-	status.name = '阅读 WebDAV 同步';
-	status.command = 'novel-look.syncProgressNow';
-	context.subscriptions.push(status,
+	context.subscriptions.push(
 		onProgressSaved(() => schedule()),
 		onVisibilityChanged(isVisible => {
 			if (isVisible) {
@@ -60,26 +61,33 @@ export async function initializeSync(syncContext: vscode.ExtensionContext) {
 				return;
 			}
 			stopReadingSync();
-			void runSync({ kind: 'progress', book: currentChapter?.book });
 		}),
 		vscode.workspace.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration('novelLook.webdav')) reset();
+			if (event.affectsConfiguration('novelLook.webdav')) {
+				reset();
+				void vscode.commands.executeCommand('novel-look.refreshCloudBooks');
+			}
 		}),
 		{ dispose: disposeSync },
 	);
 	reset();
 }
 
-/** 根据最新配置重建客户端并更新状态栏和定时器。 */
+/** 根据最新配置重建客户端并更新菜单状态和定时器。 */
 function reset() {
 	generation++;
 	client?.dispose();
 	client = undefined;
 	stopReadingSync();
-	if (stopped || !getNovelLookSetting('webdav.enabled', false)) { status.hide(); return; }
-	status.text = '$(cloud) 阅读同步';
+	if (stopped || !getNovelLookSetting('webdav.enabled', false)) {
+		status.text = '$(cloud-offline) sync';
+		status.tooltip = 'WebDAV 同步未启用，点击配置';
+		status.command = 'novel-look.configureWebDAV';
+		return;
+	}
+	status.text = '$(cloud) sync';
+	status.command = 'novel-look.syncProgressNow';
 	status.tooltip = '点击立即同步当前书的阅读进度；TXT 请在书架文件或文件夹上右键上传/下载';
-	status.show();
 	if (getNovelLookSetting('webdav.autoSync', true) && visible) startReadingSync();
 }
 
@@ -122,12 +130,14 @@ async function connection(timeoutMs?: number, isolated = false) {
 	return new WebDavClient(endpoint, directory, username, password, timeoutMs);
 }
 
-/** 执行一条独立的同步链，并统一处理状态栏、超时和重试提示。 */
-async function runSync({ kind, notify = false, pullOnly = false, book = currentChapter?.book, item, direction }: RunSyncOptions): Promise<void> {
-	if (pending) {
+/** 执行一条独立的同步链，并统一处理菜单状态、超时和重试提示。 */
+async function runSync({ kind, notify = false, pullOnly = false, finalSync = false, book = currentChapter?.book, item, direction }: RunSyncOptions): Promise<void> {
+	const isolated = pullOnly || finalSync;
+	const pending = kind === 'books' ? pendingTransfer : pendingProgress;
+	if (pending && !isolated) {
 		await pending;
 		// 等待上一条任务后执行本条任务，避免不同入口复用同一个网络连接时相互覆盖。
-		return runSync({ kind, notify, pullOnly, book, item, direction });
+		return runSync({ kind, notify, pullOnly, finalSync, book, item, direction });
 	}
 	if (kind === 'progress' && !book) {
 		if (notify) vscode.window.showInformationMessage('请先打开一本书，再同步阅读进度');
@@ -142,22 +152,24 @@ async function runSync({ kind, notify = false, pullOnly = false, book = currentC
 		return;
 	}
 	const epoch = generation;
-	pending = (async () => {
-		status.text = kind === 'books' ? '$(sync~spin) TXT 传输' : '$(sync~spin) 阅读同步';
+	const bookHash = book && !pullOnly && (visible || finalSync) ? getReadingBookHash(book) : undefined;
+	const task = (async () => {
+		status.text = kind === 'books' ? '$(sync~spin) TXT 传输' : '$(sync~spin) sync';
 		let dav: WebDavClient | undefined;
 		let deadline: NodeJS.Timeout | undefined;
 		try {
 			// 打开阅读前只拉取云端状态，并限制等待时间；失败时继续本地阅读。
-			dav = await connection(pullOnly ? 5000 : undefined, pullOnly);
+			dav = await connection(isolated ? 5000 : undefined, isolated);
 			if (epoch !== generation || stopped) { dav.dispose(); return; }
-			if (!pullOnly) client = dav;
+			if (!isolated) client = dav;
 			let message: string;
+			let failures: TransferFailure[] = [];
 			let changedProgress = 0;
 			if (kind === 'progress') {
-				const operation = syncReadingProgress(dav, context, book!, { pullOnly });
-				const result = pullOnly
+				const operation = syncReadingProgress(dav, context, book!, { pullOnly, bookHash });
+				const result = isolated
 					? await Promise.race([operation, new Promise<never>((_, reject) => {
-						deadline = setTimeout(() => { dav?.dispose(); reject(new Error('打开阅读前读取云端状态超时')); }, 5000);
+						deadline = setTimeout(() => { dav?.dispose(); reject(new Error('阅读进度同步超时，本地进度已保留')); }, 5000);
 					})]) : await operation;
 				changedProgress = result.progress;
 				message = `更新 ${result.progress} 条当前书进度`;
@@ -166,23 +178,33 @@ async function runSync({ kind, notify = false, pullOnly = false, book = currentC
 				const maxBytes = Math.max(1, Math.min(500, Number.isFinite(configured) ? configured : 50)) * 1024 * 1024;
 				if (direction === 'upload') {
 					const result = await uploadBookItem(dav, context, item!, maxBytes);
+					failures = result.failures;
 					message = `上传 ${result.uploaded} 本，跳过 ${result.skipped} 本超限书籍，同路径文件 ${result.conflicts} 本`;
+					if (result.uploaded) await vscode.commands.executeCommand('novel-look.refreshCloudBooks');
 				} else {
 					const result = await downloadBookItem(dav, context, item!, maxBytes);
+					failures = result.failures;
 					message = `下载 ${result.downloaded} 本，跳过 ${result.skipped} 本`;
 					if (result.downloaded) await vscode.commands.executeCommand('novel-look.refreshFile', true);
 				}
 			}
 			if (epoch !== generation || stopped) return;
-			status.text = '$(cloud) 阅读同步';
+			status.text = '$(cloud) sync';
 			status.command = 'novel-look.syncProgressNow';
 			status.tooltip = `最近同步：${new Date().toLocaleTimeString()}\n${message}`;
+			if (failures.length) {
+				status.text = '$(warning) TXT 部分失败';
+				status.command = { command: 'novel-look.retryBookItems', title: '重试失败项', arguments: [failures.map(failure => failure.item), direction] };
+				status.tooltip = message + `，失败 ${failures.length} 本\n` + failures.map(failure => failure.message).join('\n') + '\n点击只重试失败文件';
+				if (notify) vscode.window.showWarningMessage(message + `，失败 ${failures.length} 本；功能菜单中的同步项可只重试失败项`);
+				return;
+			}
 			if (notify) vscode.window.showInformationMessage('WebDAV 同步完成：' + message);
 			else if (visible && changedProgress) vscode.window.showInformationMessage('已获取云端阅读进度，重新打开阅读模式即可继续；当前画面保持不变。');
 		} catch (error) {
 			if (epoch !== generation || stopped) return;
-			status.text = '$(warning) 阅读同步';
-			// 状态栏保留所选书架节点，点击后重试同一文件或文件夹。
+			status.text = '$(warning) sync';
+			// 菜单保留所选书架节点，点击后重试同一文件或文件夹。
 			status.command = kind === 'books' ? {
 				command: direction === 'upload' ? 'novel-look.uploadBookItem' : 'novel-look.downloadBookItem',
 				title: '重新同步', arguments: [item],
@@ -213,11 +235,15 @@ async function runSync({ kind, notify = false, pullOnly = false, book = currentC
 			}
 		} finally {
 			if (deadline) clearTimeout(deadline);
-			if (pullOnly) dav?.dispose();
-			pending = undefined;
+			if (isolated) dav?.dispose();
+			if (!isolated && kind === 'books') pendingTransfer = undefined;
+			if (!isolated && kind === 'progress') pendingProgress = undefined;
 		}
 	})();
-	return pending;
+	// 打开前使用独立短超时客户端，不等待可能停在覆盖确认上的 TXT 任务。
+	if (!isolated && kind === 'books') pendingTransfer = task;
+	if (!isolated && kind === 'progress') pendingProgress = task;
+	return task;
 }
 
 /** 打开阅读入口前只拉取指定文件名和哈希的进度，不读取其他书籍正文。 */
@@ -270,13 +296,13 @@ export function disposeSync() {
 	generation++;
 	stopReadingSync();
 	client?.dispose();
-	status?.hide();
 }
 
 /** 旧命令不再扫描整个书架，提示用户在目标节点上右键操作。 */
 const syncBooksNow = () => vscode.window.showInformationMessage('请在书架的文件或文件夹上右键选择上传或下载');
 /** 注册 WebDAV 配置、测试、当前书进度同步和选中书籍传输命令。 */
 export const syncCommands = {
+	getReadingSyncStatus: () => ({ label: status.text, detail: status.tooltip, command: status.command }),
 	configureWebDAV,
 	testWebDAV,
 	syncBooksNow,
@@ -285,8 +311,24 @@ export const syncCommands = {
 	/** 只操作被右键选中的文件或文件夹。 */
 	uploadBookItem: (item: BookItem) => runSync({ kind: 'books', direction: 'upload', item, notify: true }),
 	downloadBookItem: (item: BookItem) => runSync({ kind: 'books', direction: 'download', item, notify: true }),
+	/** 部分成功后只重试保存的失败节点，不重新扫描原目录。 */
+	retryBookItems: async (items: BookItem[], direction: 'upload' | 'download') => {
+		for (const item of items) await runSync({ kind: 'books', direction, item, notify: true });
+	},
 	syncProgressNow: () => runSync({ kind: 'progress', notify: true }),
-	syncProgressOnClose: () => runSync({ kind: 'progress', book: currentChapter?.book }),
+	syncProgressOnClose: (book: Book = currentChapter?.book!) => runSync({ kind: 'progress', book, finalSync: true }),
 	syncBeforeOpen,
+	/** 按展开范围只读列举远端目录；独立客户端不被后台传输占用。 */
+	listCloudDirectory: async (relativePath: string) => {
+		if (relativePath) directoryParts(relativePath);
+		const epoch = generation;
+		const dav = await connection(5000, true);
+		try {
+			const entries = await dav.listDirectory(['books', relativePath].filter(Boolean).join('/'));
+			if (epoch !== generation) throw new Error('WebDAV 配置已变化，请刷新云书籍');
+			return entries;
+		}
+		finally { dav.dispose(); }
+	},
 	clearWebDAVPassword,
 };

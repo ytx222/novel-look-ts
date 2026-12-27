@@ -94,8 +94,7 @@ export function postMsg(type, data) {
  */
 export const chapterToggle = type => {
 	postMsg('chapterToggle', type);
-	// 新章节从开头开始，直接重置缓存位置，避免重复计算当前布局。
-	setCache('readPosition', { lineOffset: 0, characterOffset: 0 });
+	// 旧章节缓存留给 flush；新位置由新章节的 showChapter 消息设置。
 	// 清空选择
 	document.getSelection()?.empty();
 	dispatchCustomEvent('chapterToggle', { toggleType: type });

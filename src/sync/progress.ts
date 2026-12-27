@@ -19,7 +19,7 @@ interface ProgressEntry { fileName: string; hash: string; progress: RemoteProgre
 interface LastRead { key: string; updatedAt: number; deviceId: string }
 interface ProgressManifest { version: 1; entries: Record<string, ProgressEntry>; lastRead?: LastRead }
 /** 阅读前只拉取指定书籍；其他入口也只同步传入书籍。 */
-export interface ProgressSyncOptions { pullOnly?: boolean }
+export interface ProgressSyncOptions { pullOnly?: boolean; bookHash?: string }
 
 const isHash = (value: string) => /^[a-f0-9]{64}$/.test(value);
 const isCounter = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -78,7 +78,9 @@ export async function syncReadingProgress(client: WebDavClient, context: vscode.
 	const { pullOnly = false } = options;
 	const state = context.globalState;
 	const deviceId = state.get<string>('webdavDeviceId')!;
-	const hash = await book.getContentHash();
+	const positionKey = 'readingProgress:' + book.fullPath;
+	const initialHash = state.get<ReadingProgress>(positionKey)?.bookHash;
+	const hash = options.bookHash ?? await book.getContentHash();
 	const fileName = book.fullPath.split(/[\\/]/).pop()!;
 	const key = getProgressKey(fileName, hash);
 	const result = { progress: 0 };
@@ -117,11 +119,17 @@ export async function syncReadingProgress(client: WebDavClient, context: vscode.
 	if (!merged) throw new Error('多设备正在同时同步阅读进度，请稍后重试');
 	// 网络期间本地可能继续翻页；应用云端结果前再次比较当前本地时间。
 	const incoming = merged.entries[key]?.progress;
+	const latestHash = state.get<ReadingProgress>(positionKey)?.bookHash;
+	if (latestHash && latestHash !== hash && (options.bookHash || latestHash !== initialHash)) return result;
 	if (incoming && isNewer(incoming, localProgress(state, book, hash, deviceId))) {
 		const progress: ReadingProgress = { ...incoming, version: 1, fullPath: book.fullPath, bookName: book.label, bookHash: hash };
-		await state.update('readingProgress:' + book.fullPath, progress);
+		await state.update(positionKey, progress);
 		const lastLocal = state.get<ReadingProgress>('lastOpenChapter');
-		if (lastLocal?.fullPath === book.fullPath) await state.update('lastOpenChapter', progress);
+		const stored = state.get<ReadingProgress>(positionKey);
+		if (lastLocal?.fullPath === book.fullPath && stored?.bookHash === hash
+			&& stored.updatedAt === progress.updatedAt && stored.deviceId === progress.deviceId) {
+			await state.update('lastOpenChapter', progress);
+		}
 		result.progress++;
 	}
 	return result;

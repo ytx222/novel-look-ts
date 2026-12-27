@@ -10,14 +10,17 @@ import {
 	getStateDefault,
 } from "../util/util";
 import { Book } from "./Book";
-import { Chapter, ChapterGroup, LastChapterData, curChapter } from "./Chapter";
+import { Chapter, ChapterGroup, LastChapterData } from "./Chapter";
 import { BookDir } from "./BookDir";
 import * as reader from "../reader";
+import { CloudBook } from './CloudBook';
+import { cloudDownloadDirectory } from '../sync/library';
+import { showCommentExample, focusReadingKeys, configureReading, showReadingActions } from '../reader/inline';
 
 /**
  * 子节点类型
  */
-type TreeItem = BookDir | Book | Chapter | ChapterGroup;
+type TreeItem = BookDir | Book | Chapter | ChapterGroup | CloudBook | vscode.TreeItem;
 
 /** 最近一次打开的章节，用于书架排序和快捷键恢复。 */
 export let lastChapter: LastChapterData;
@@ -137,7 +140,14 @@ export class Bookrack implements vscode.TreeDataProvider<TreeItem> {
 	 * @param  element
 	 * @return 其实只会是book
 	 */
+	/** 状态和模式变化只刷新节点展示，不重建 Book 的哈希缓存。 */
+	refreshNodes() { this._onDidChangeTreeData.fire(null); }
+
 	getTreeItem(element: TreeItem): TreeItem {
+		if (element instanceof Book) {
+			const current = reader.currentChapter?.book.fullPath === element.fullPath;
+			element.description = current ? reader.readerModeLabel() + (reader.visible ? '' : ' · hidden') : '';
+		}
 		return element;
 	}
 
@@ -148,15 +158,15 @@ export class Bookrack implements vscode.TreeDataProvider<TreeItem> {
 	 */
 	//
 	async getChildren(element: TreeItem): Promise<TreeItem[]> {
-		if (!this.bookMap.size) {
-			vscode.window.showInformationMessage("没有书");
-			return Promise.resolve([]);
-		}
 		// 返回根元素的子元素(书)
 		if (!element) {
-			return Promise.resolve(this.child);
+			const cloudUri = vscode.Uri.joinPath(file.getBookStorageUri(), cloudDownloadDirectory);
+			const children = [...this.child];
+			if (!children.some(item => item.fullPath === cloudUri.fsPath)) children.push(new BookDir({ item: cloudUri, type: vscode.FileType.Directory, child: [] }, this.bookMap));
+			return [...children, new CloudBook('', 'dir')];
 		}
 		// 返回某个元素的子元素,在这里必定的书的子元素,章节
+		if (!(element instanceof Book || element instanceof BookDir || element instanceof Chapter || element instanceof ChapterGroup || element instanceof CloudBook)) return [];
 		let t = await element.getChildren();
 		return Promise.resolve(t);
 
@@ -170,11 +180,10 @@ async function showChapter(e: TreeItem | null | undefined): Promise<void> {
 	if (e && e instanceof Chapter) {
 		// console.log("showChapter---执行");
 		// 打开章节
-		await reader.syncBeforeOpen(e.book);
-		await e.openThis();
+		await openReader(reader.mode, e);
 	} else if (e && e instanceof Book) {
 		// 对书执行
-		vscode.window.showInformationMessage("无法对书进行此操作");
+		await openBook(e);
 	} else {
 		vscode.window.showInformationMessage(
 			"未提供正确的参数,请点击某一章节打开"
@@ -197,47 +206,67 @@ async function closeWebView() {
 	await reader.hideReader();
 }
 /** 打开指定阅读模式；先同步进度，再按最近记录恢复章节。 */
-async function openReader(mode: reader.ReaderMode) {
-	// 快捷入口以本机最近阅读的书为目标，不让远端其他书改变本次打开对象。
+async function openReader(mode: reader.ReaderMode, item?: TreeItem) {
+	if (item instanceof Chapter) return vscode.window.withProgress(
+		{ location: vscode.ProgressLocation.Window, title: `正在打开 ${item.label}` }, () => reader.openChapter(item, mode));
+	if (item instanceof Book) return openBook(item, mode);
 	const local = getState<LastChapterData>('lastOpenChapter');
-	await reader.syncBeforeOpen(bookrack.bookMap.get(local?.fullPath || '') || curChapter?.book);
-	const saved = getState<LastChapterData>('lastOpenChapter');
-	if (curChapter && (!saved || (saved.fullPath === curChapter.book.fullPath && saved.i === curChapter.i))) {
-		await curChapter.openThis(mode);
-	} else {
-		// 读取缓存中的
-		vscode.window.showInformationMessage(`正在打开`);
-		lastChapter = getState<LastChapterData>("lastOpenChapter")!;
-		if (bookrack.bookMap.get(lastChapter?.fullPath || "")) {
-			const book = bookrack.bookMap.get(lastChapter!.fullPath) as Book;
-			// 找到那本书
-			// 防止在没有获取书内容的时候查找章节
-			await book.getChapterList();
-			let ChapterList = book.chapterList;
-			let chapter = ChapterList[lastChapter!.i];
-			// 判断章节是否正确(不一定有必要,但是保险起见)
-			if (chapter && chapter.label === lastChapter!.title) {
-				await chapter.openThis(mode);
-				return;
-			}
-			vscode.window.showInformationMessage(`未找到对应的章节`);
-		} else {
-			vscode.window.showInformationMessage(`您最近没有打开章节,无法显示`);
-		}
-	}
+	const book = bookrack.bookMap.get(local?.fullPath || '');
+	if (book) return openBook(book, mode);
+	vscode.window.showInformationMessage('您最近没有打开章节，请从书架选择书籍继续阅读');
 }
 
+/** 所选书优先恢复自己的进度，无记录时直接打开首个非空章节。 */
+async function openBook(item?: Book, targetMode = reader.mode, preparedRequest?: number) {
+	// 刷新后使用新的 Book，避免继续引用旧文本和旧哈希。
+	const book = bookrack.bookMap.get(item?.fullPath || getState<LastChapterData>('lastOpenChapter')?.fullPath || '');
+	if (!book) { vscode.window.showInformationMessage(item ? '书籍已不在书架中，请刷新后重新选择' : '您最近没有打开章节，请从书架选择书籍继续阅读'); return; }
+	try {
+		await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `正在打开《${book.label}》` }, () => reader.openBook(book, targetMode, preparedRequest));
+	} catch (error) { vscode.window.showErrorMessage(`打开书籍失败：${(error as Error).message}`); }
+}
+
+/** 在当前书/章节或最近阅读上选择模式，明确展示已使用的模式。 */
+async function chooseReaderMode(item?: TreeItem) {
+	const modes: { label: string; value: reader.ReaderMode; description: string }[] = [
+		{ label: 'read', value: 'webview', description: 'Full view' },
+		{ label: 'bar read', value: 'statusBar', description: 'Status bar' },
+		{ label: 'comment read', value: 'comment', description: 'Editor or preview' },
+	];
+	const selected = await vscode.window.showQuickPick(modes.map(mode => ({ ...mode, description: mode.value === reader.mode ? 'Current · ' + mode.description : mode.description })), { placeHolder: 'Read mode' });
+	if (selected) await openReader(selected.value, item);
+}
+
+/** 用户明确点击云端书后，下载缺失副本并继续阅读；已有副本直接打开。 */
+async function downloadAndRead(item: CloudBook) {
+	if (!(item instanceof CloudBook) || item.type !== 'book') return;
+	const request = reader.beginReadingOpen();
+	const uri = vscode.Uri.joinPath(file.getBookStorageUri(), cloudDownloadDirectory, item.relativePath);
+	try { await vscode.workspace.fs.stat(uri); }
+	catch (error) {
+		if ((error as vscode.FileSystemError).code !== 'FileNotFound') throw error;
+		await vscode.commands.executeCommand('novel-look.downloadBookItem', item);
+		try { await vscode.workspace.fs.stat(uri); } catch { return; }
+	}
+	await refreshFile(true);
+	const book = bookrack.bookMap.get(uri.fsPath);
+	if (book) await openBook(book, reader.mode, request);
+}
+
+/** 刷新远程树只发出重绘通知，下次展开时才列举网络目录。 */
+function refreshCloudBooks() { bookrack.refreshNodes(); }
+
 /** 在 Webview 中继续阅读。 */
-async function openWebView() {
-	await openReader('webview');
+async function openWebView(item?: TreeItem) {
+	await openReader('webview', item);
 }
 /** 在状态栏中继续阅读。 */
-async function openStatusBar() {
-	await openReader('statusBar');
+async function openStatusBar(item?: TreeItem) {
+	await openReader('statusBar', item);
 }
 /** 在编辑器注释占位符中继续阅读。 */
-async function openComment() {
-	await openReader('comment');
+async function openComment(item?: TreeItem) {
+	await openReader('comment', item);
 }
 /** 根据当前可见状态关闭或恢复上次使用的阅读模式。 */
 async function toggleReader() {
@@ -250,7 +279,7 @@ async function toggleReader() {
 */
 
 /** VS Code 书架视图实例，创建后复用。 */
-let treeView: vscode.TreeView<Bookrack>;
+let treeView: vscode.TreeView<TreeItem>;
 /** 书架数据提供者，维护书籍树和刷新操作。 */
 let bookrack: Bookrack;
 
@@ -261,8 +290,7 @@ export async function createTreeView() {
 	console.log("createTreeView 执行", fileList);
 	// vscode.window.registerTreeDataProvider("novelLookTreeView", new Bookrack(t));
 	bookrack = new Bookrack(fileList);
-	treeView = vscode.window.createTreeView<Bookrack>("novelLookTreeView", {
-		// @ts-ignore
+	treeView = vscode.window.createTreeView<TreeItem>("novelLookTreeView", {
 		treeDataProvider: bookrack,
 	});
 }
@@ -293,13 +321,19 @@ async function clearReadChapter(e: vscode.TreeItem): Promise<void> {
 	} else if (e && e instanceof Book) {
 		// 对书执行
 		// e.collapsibleState = 2;
-		e.clearReadChapter();
+		await e.clearReadChapter();
 		await refreshFile();
 	}
 }
 
 /** 注册到 VS Code 的书架、阅读模式和章节导航命令。 */
 export const treeViewCommands = {
+	// 树节点命令还会传入选中节点数组；只接受书节点，不能把额外参数当成阅读模式。
+	openBook: (item?: Book) => openBook(item),
+	chooseReaderMode, downloadAndRead, refreshCloudBooks, showCommentExample, focusReadingKeys, configureReading, showReadingActions,
+	goToReadingLine: () => import('../webView').then(view => view.goToReadingLine()),
+	nextScreen: () => reader.moveLine(1, true),
+	prevScreen: () => reader.moveLine(-1, true),
 	showChapter,
 	nextChapter,
 	prevChapter,
