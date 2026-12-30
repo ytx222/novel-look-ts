@@ -44,11 +44,15 @@ export function setCache(key, value) {
 let settingPosition = false;
 /** 当前排队的位置设置动画帧，用于章节切换时取消过期设置。 */
 let positionFrame = 0;
+/** 折行或章末可能无法把目标字符置顶，记录定位后的实际滚动位置。 */
+let restoredScrollTop;
 
 /** 计算并保存视口内第一个可见正文位置，然后通知扩展端。 */
 export function savePosition() {
 	if (settingPosition || !cache.showChapter?.sessionId || !el?.content) return;
 	if (document.hidden || !el.main.clientWidth || !el.main.clientHeight) return;
+	if (el.main.scrollTop === restoredScrollTop) return;
+	restoredScrollTop = undefined;
 	const position = getVisiblePosition(el.main, el.content, cache.setting.screenDirection);
 	const previous = cache.readPosition;
 	if (previous?.lineOffset === position.lineOffset && previous?.characterOffset === position.characterOffset) return;
@@ -63,6 +67,7 @@ export function setReadingPosition(position) {
 	setCache('readPosition', position);
 	positionFrame = requestAnimationFrame(() => {
 		setPosition(el.main, el.content, position, cache.setting.screenDirection);
+		restoredScrollTop = el.main.scrollTop;
 		positionFrame = requestAnimationFrame(() => {
 			settingPosition = false;
 		});

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { randomBytes } from 'crypto';
 import { WebDavClient } from './webdav';
 
 /** 书架右键菜单传入的文件或目录节点。 */
@@ -103,6 +104,31 @@ export async function uploadBookItem(client: WebDavClient, context: vscode.Exten
 	return result;
 }
 
+/** 新文件先写到同目录，再无覆盖地改名；覆盖前复查已有文件的大小和修改时间。 */
+async function saveDownload(root: vscode.Uri, file: string, data: Uint8Array, approved?: vscode.FileStat) {
+	const fs = vscode.workspace.fs;
+	const target = vscode.Uri.joinPath(root, file);
+	const directory = vscode.Uri.joinPath(root, path.posix.dirname(file));
+	await fs.createDirectory(directory);
+	if (approved) {
+		const current = await fs.stat(target);
+		if (current.size !== approved.size || current.mtime !== approved.mtime) {
+			throw new Error('本地文件在确认后已更改，请重新下载');
+		}
+		await fs.writeFile(target, data);
+		return;
+	}
+	const temporary = vscode.Uri.joinPath(directory, '.novel-look-' + randomBytes(16).toString('hex') + '.tmp');
+	try {
+		await fs.writeFile(temporary, data);
+		await fs.rename(temporary, target, { overwrite: false });
+	} catch (error) {
+		try { await fs.delete(temporary); } catch { /* 临时文件可能尚未创建，保留原始错误。 */ }
+		if ((error as vscode.FileSystemError).code === 'FileExists') throw new Error('下载期间出现同名本地文件，请重新下载');
+		throw error;
+	}
+}
+
 /** 手动下载选中的文件或文件夹；文件夹只列出对应远端目录。 */
 export async function downloadBookItem(client: WebDavClient, context: vscode.ExtensionContext, item: BookItem, maxBytes: number) {
 	const relative = selectedPath(context, item, 'download');
@@ -125,9 +151,9 @@ export async function downloadBookItem(client: WebDavClient, context: vscode.Ext
 		}
 		await collect(relative);
 	}
-	const existing = new Set<string>();
+	const existing = new Map<string, vscode.FileStat>();
 	for (const file of files) {
-		try { await vscode.workspace.fs.stat(vscode.Uri.joinPath(targetRoot, file)); existing.add(file); }
+		try { existing.set(file, await vscode.workspace.fs.stat(vscode.Uri.joinPath(targetRoot, file))); }
 		catch (error) { if ((error as vscode.FileSystemError).code !== 'FileNotFound') throw error; }
 	}
 	let overwrite = false;
@@ -146,8 +172,7 @@ export async function downloadBookItem(client: WebDavClient, context: vscode.Ext
 			if (existing.has(file) && !overwrite) { skipped++; continue; }
 			const response = await client.request('GET', 'books/' + file, undefined, {}, maxBytes);
 			client.check(response, [200]);
-			await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(targetRoot, path.posix.dirname(file)));
-			await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(targetRoot, file), response.body);
+			await saveDownload(targetRoot, file, response.body, existing.get(file));
 			downloaded++;
 		} catch (error) {
 			if ((error as Error).message.includes('RESPONSE_TOO_LARGE')) { skipped++; continue; }

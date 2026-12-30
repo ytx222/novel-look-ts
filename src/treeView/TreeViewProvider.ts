@@ -299,6 +299,8 @@ async function refreshFile(isNotMsg = false) {
 	// console.log("执行刷新");
 	let list = await file.getBookList();
 	bookrack.refresh(list);
+	// 书架已重建，正在阅读的章节仍引用旧 Book。保留当前页面，下次切章时读取新目录。
+	reader.currentChapter?.book.clearTxt();
 	if (!isNotMsg) {
 		vscode.window.showInformationMessage("刷新完成");
 	}

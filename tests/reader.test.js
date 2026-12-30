@@ -518,6 +518,82 @@ suite('Shared reading progress', () => {
 		}
 	});
 
+	test('refresh makes appended chapters available to both the shelf and next chapter', async () => {
+		const host = createHost({ text });
+		await host.activate();
+		await host.commands.get('novel-look.openStatusBar')();
+		await host.reader().moveChapter(1);
+		assert.equal(host.reader().currentPage.title, '第三章 之后');
+		host.workspaceFs.readFile = async () => Buffer.from(text + '第四章 更新\n最新正文\n');
+		await host.commands.get('novel-look.refreshFile')();
+		const book = host.tree().bookMap.get('/books/example.txt');
+		await book.getChapterList();
+		assert.equal(book.chapterList[4].label, '第四章 更新');
+		await host.commands.get('novel-look.nextChapter')();
+		assert.equal(host.reader().currentPage.title, '第四章 更新');
+		assert.equal(host.reader().getStatusBarText(), '最新正文');
+	});
+
+	for (const action of ['restart', 'switch mode', 'hide and reopen']) {
+		test('append-only TXT retains the exact local position on ' + action, async () => {
+			const updated = text + '第四章 更新\n最新正文\n';
+			let host = createHost({ text });
+			await host.activate();
+			await host.commands.get('novel-look.openStatusBar')();
+			await host.reader().moveLine(1);
+			const before = position(host.reader());
+			assert.ok(before.characterOffset > 0);
+			if (action === 'restart') {
+				await host.reader().hideReader();
+				host = createHost({ text: updated, state: host.state });
+				await host.activate();
+				await host.commands.get('novel-look.openBook')();
+			} else {
+				host.workspaceFs.readFile = async () => Buffer.from(updated);
+				await host.commands.get('novel-look.refreshFile')();
+				if (action === 'hide and reopen') await host.reader().hideReader();
+				await host.commands.get(action === 'switch mode' ? 'novel-look.openWebView' : 'novel-look.openBook')();
+			}
+			assert.equal(host.reader().currentPage.title, '第二章 继续');
+			assert.deepStrictEqual(position(host.reader()), before);
+			const saved = host.state.get('lastOpenChapter');
+			assert.equal(saved.bookHash, createHash('sha256').update(updated).digest('hex'));
+			assert.equal(saved.bookBytes, Buffer.byteLength(updated));
+		});
+	}
+
+	test('a longer replacement with the same chapter titles does not inherit local progress', async () => {
+		const host = createHost({ text });
+		await host.activate();
+		await host.commands.get('novel-look.openStatusBar')();
+		await host.reader().moveLine(1);
+		await host.reader().hideReader();
+		const replacement = text.replace('开篇正文', '不同正文') + '第四章 更新\n最新正文\n';
+		const restarted = createHost({ text: replacement, state: host.state });
+		await restarted.activate();
+		await restarted.commands.get('novel-look.openBook')();
+		assert.equal(restarted.reader().currentPage.title, '第一章 开始');
+		assert.deepStrictEqual(position(restarted.reader()), { lineOffset: 0, characterOffset: 0 });
+	});
+
+	test('a pending cache refill cannot restore an old directory after a shelf refresh', async () => {
+		const host = createHost({ text });
+		await host.activate();
+		await host.commands.get('novel-look.openStatusBar')();
+		await host.reader().moveChapter(1);
+		const book = host.reader().currentChapter.book;
+		book.clearTxt();
+		let release;
+		host.workspaceFs.readFile = () => new Promise(resolve => { release = resolve; });
+		const pending = book.getContent();
+		host.workspaceFs.readFile = async () => Buffer.from(text + '第四章 更新\n最新正文\n');
+		await host.commands.get('novel-look.refreshFile')();
+		release(Buffer.from(text));
+		await pending;
+		await host.commands.get('novel-look.nextChapter')();
+		assert.equal(host.reader().currentPage.title, '第四章 更新');
+	});
+
 	test('chapter navigation resumes from the rebuilt directory after an in-place TXT replacement', async () => {
 		const host = createHost({ text });
 		await host.activate(); await host.commands.get('novel-look.openStatusBar')();

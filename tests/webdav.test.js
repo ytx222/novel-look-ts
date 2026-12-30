@@ -238,6 +238,26 @@ suite('WebDAV book and progress sync', function () {
 		assert.strictEqual(a.state.get('lastOpenChapter').bookHash, digest(text));
 	});
 
+	test('pulling a newer position preserves local append metadata without uploading it', async () => {
+		const a = await device('local-append', { 'example.txt': text });
+		progress(a, 'example.txt', 100, 5);
+		await a.open();
+		await a.sync();
+		assert.ok(!('bookBytes' in remoteProgress('example.txt', text)));
+		const b = await device('remote-append', { 'example.txt': text });
+		progress(b, 'example.txt', a.state.get('lastOpenChapter').updatedAt + 100, 15);
+		await b.sync();
+		await a.sync();
+		const saved = a.state.get('lastOpenChapter');
+		assert.equal(saved.characterOffset, 15);
+		assert.equal(saved.bookBytes, Buffer.byteLength(text));
+		await a.reader().hideReader();
+		await fs.appendFile(saved.fullPath, '第四章 更新\n新增正文\n');
+		await a.commands.get('novel-look.refreshFile')();
+		await a.open();
+		assert.equal(a.reader().currentPage.position.characterOffset, 15);
+	});
+
 	test('pre-open pull reads and updates only its target book', async () => {
 		const source = await device('scoped-source', { 'one.txt': text, 'two.txt': text + 'two' });
 		progress(source, 'one.txt', 100, 30);
@@ -334,6 +354,55 @@ suite('WebDAV book and progress sync', function () {
 		target.vscode.window.showWarningMessage = async () => '覆盖';
 		assert.strictEqual((await target.download('same.txt')).downloaded, 1);
 		assert.strictEqual(await fs.readFile(path.join(target.context.globalStorageUri.fsPath, '云同步/same.txt'), 'utf8'), text);
+	});
+
+	test('download does not overwrite a local file created during GET', async () => {
+		const source = await device('new-source', { 'book.txt': text });
+		await source.upload('book.txt');
+		const target = await device('new-target');
+		const folder = path.join(target.context.globalStorageUri.fsPath, '云同步');
+		await fs.mkdir(folder, { recursive: true });
+		const file = path.join(folder, 'book.txt');
+		intercept = async req => {
+			if (req.method === 'GET' && req.url === bookPath('book.txt')) await fs.writeFile(file, 'new local text');
+			return false;
+		};
+		await assert.rejects(target.download('book.txt'), /本地文件/);
+		assert.equal(await fs.readFile(file, 'utf8'), 'new local text');
+		assert.deepEqual(await fs.readdir(folder), ['book.txt']);
+	});
+
+	test('folder download preserves edits after confirmation and retries only the changed file', async () => {
+		const source = await device('edited-source', { '分类/a.txt': text, '分类/b.txt': text });
+		await source.upload('分类', client(), maxBytes, 'dir');
+		const target = await device('edited-target', { '云同步/分类/a.txt': 'original' });
+		const folder = path.join(target.context.globalStorageUri.fsPath, '云同步/分类');
+		const file = path.join(folder, 'a.txt');
+		target.vscode.window.showWarningMessage = async () => '覆盖';
+		intercept = async req => {
+			if (req.method === 'GET' && req.url === bookPath('分类/a.txt')) await fs.writeFile(file, 'edited after confirmation');
+			return false;
+		};
+		const result = await target.download('分类', client(), maxBytes, 'dir');
+		assert.equal(result.downloaded, 1);
+		assert.deepEqual(result.failures.map(f => f.item.relativePath), ['分类/a.txt']);
+		assert.equal(await fs.readFile(file, 'utf8'), 'edited after confirmation');
+		assert.equal(await fs.readFile(path.join(folder, 'b.txt'), 'utf8'), text);
+		intercept = undefined;
+		await target.loadModule('sync/library').downloadBookItem(client(), target.context, result.failures[0].item, maxBytes);
+		assert.equal(await fs.readFile(file, 'utf8'), text);
+	});
+
+	test('failed writes remove the incomplete download', async () => {
+		const source = await device('partial-write-source', { 'book.txt': text });
+		await source.upload('book.txt');
+		const target = await device('partial-write-target');
+		target.workspaceFs.writeFile = async uri => {
+			await fs.writeFile(uri.fsPath, 'partial');
+			throw new Error('disk full');
+		};
+		await assert.rejects(target.download('book.txt'), /disk full/);
+		assert.deepEqual(await fs.readdir(path.join(target.context.globalStorageUri.fsPath, '云同步')), []);
 	});
 
 	test('selected item and remote href cannot escape the bookshelf directory', async () => {

@@ -5,7 +5,7 @@
 		"console": true,
 		"clearInterval": "readonly",
 		"setTimeout": "readonly",
-		"NodeJS": "readonly",
+		"NodeJS": "readonly"
 	},
 	"parserOptions": {
 		"ecmaVersion": 6,

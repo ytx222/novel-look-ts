@@ -119,10 +119,15 @@ export async function syncReadingProgress(client: WebDavClient, context: vscode.
 	if (!merged) throw new Error('多设备正在同时同步阅读进度，请稍后重试');
 	// 网络期间本地可能继续翻页；应用云端结果前再次比较当前本地时间。
 	const incoming = merged.entries[key]?.progress;
-	const latestHash = state.get<ReadingProgress>(positionKey)?.bookHash;
+	const latest = state.get<ReadingProgress>(positionKey);
+	const latestHash = latest?.bookHash;
 	if (latestHash && latestHash !== hash && (options.bookHash || latestHash !== initialHash)) return result;
 	if (incoming && isNewer(incoming, localProgress(state, book, hash, deviceId))) {
-		const progress: ReadingProgress = { ...incoming, version: 1, fullPath: book.fullPath, bookName: book.label, bookHash: hash };
+		const progress: ReadingProgress = {
+			...incoming, version: 1, fullPath: book.fullPath, bookName: book.label, bookHash: hash,
+			// 文件长度只取本机同一版本的记录，不从云端导入。
+			bookBytes: latestHash === hash ? latest?.bookBytes : undefined,
+		};
 		await state.update(positionKey, progress);
 		const lastLocal = state.get<ReadingProgress>('lastOpenChapter');
 		const stored = state.get<ReadingProgress>(positionKey);
