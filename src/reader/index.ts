@@ -20,6 +20,8 @@ export interface ReadingProgress extends LastChapterData, ReadingPosition {
 	version: 1;
 	/** 当前 TXT 的内容哈希；旧版本机记录可能没有此字段。 */
 	bookHash?: string;
+	/** 与本机保存的哈希配对，用于校验是否只在末尾追加了内容。 */
+	bookBytes?: number;
 	updatedAt?: number;
 	deviceId?: string;
 }
@@ -47,6 +49,7 @@ export function getCommentPage() {
 }
 /** 当前阅读会话对应的 TXT 哈希；保存位置时直接复用，不再访问文件系统。 */
 let currentBookHash: string | undefined;
+let currentBookBytes: number | undefined;
 /** 同步可见页面的进度时使用页面对应的版本，后台补读可能已发现新版 TXT。 */
 export function getReadingBookHash(book: Book) {
 	return currentChapter?.book === book ? currentBookHash : undefined;
@@ -115,6 +118,13 @@ async function syncBeforeOpen(book: Book, id: number) {
 	try { await vscode.commands.executeCommand('novel-look.syncBeforeOpen', book); } catch { /* 同步命令未注册时继续本地阅读 */ }
 }
 
+/** 先使用当前版本的进度。纯追加时，只允许恢复同一路径的旧位置。 */
+function savedPosition(book: Book, hash: string) {
+	const saved = getState<ReadingProgress>('readingProgress:' + book.fullPath) || getState<ReadingProgress>('lastOpenChapter');
+	if (saved?.fullPath !== book.fullPath) return;
+	return !saved.bookHash || saved.bookHash === hash || saved.bookHash === book.appendedFrom ? saved : undefined;
+}
+
 /** 所选书先同步，再恢复其自身记录；异步选章与章节打开共享请求号。 */
 export async function openBook(book: Book, targetMode = mode, preparedRequest?: number) {
 	const id = preparedRequest ?? beginReadingOpen();
@@ -124,9 +134,9 @@ export async function openBook(book: Book, targetMode = mode, preparedRequest?: 
 		if (id !== requestId) return;
 		const bookHash = await book.getContentHash();
 		if (id !== requestId) return;
-		const saved = getState<ReadingProgress>('readingProgress:' + book.fullPath) || getState<ReadingProgress>('lastOpenChapter');
+		const saved = savedPosition(book, bookHash);
 		let chapter: Chapter | undefined;
-		if (saved?.fullPath === book.fullPath && (!saved.bookHash || saved.bookHash === bookHash)) {
+		if (saved) {
 			chapter = book.chapterList[saved.i];
 			if (chapter?.label !== saved.title) { vscode.window.showInformationMessage('未找到对应的章节，请从目录重新选择'); return; }
 		} else {
@@ -161,10 +171,8 @@ export async function openChapter(chapter: Chapter, targetMode = mode, start?: '
 		}
 		chapter = resolvedChapter;
 		const list = chapter.parseChapterTxt_WebView();
-		const saved = getState<ReadingProgress>('readingProgress:' + chapter.book.fullPath)
-			|| getState<ReadingProgress>('lastOpenChapter');
-		const matches = saved?.version === 1 && saved.fullPath === chapter.book.fullPath && (!saved.bookHash || saved.bookHash === bookHash)
-			&& saved.i === chapter.i && saved.title === chapter.label;
+		const saved = savedPosition(chapter.book, bookHash);
+		const matches = saved?.version === 1 && saved.i === chapter.i && saved.title === chapter.label;
 		let position = clampReadingPosition(list, matches ? saved : undefined);
 		if (start === 'start') position = { lineOffset: 0, characterOffset: 0 };
 		// 注释的章名与空行参与正常翻页，即使只有一个占位符也不会跳过正文。
@@ -195,6 +203,7 @@ export async function openChapter(chapter: Chapter, targetMode = mode, start?: '
 		if (targetMode === 'comment') position = { lineOffset: Math.max(0, position.lineOffset - 2), characterOffset: commentIntroPosition ? 0 : position.characterOffset };
 		currentPage = { title: chapter.label, list, position, sessionId: id };
 		currentBookHash = bookHash;
+		currentBookBytes = chapter.book.byteLength;
 		mode = targetMode;
 		visible = true;
 		visibilityChanged.fire(true);
@@ -239,7 +248,7 @@ async function persist() {
 		&& previous.characterOffset === page.position.characterOffset;
 	const progress: ReadingProgress = {
 		version: 1, title: chapter.label, i: chapter.i,
-		bookName: chapter.book.label, fullPath: chapter.book.fullPath, bookHash,
+		bookName: chapter.book.label, fullPath: chapter.book.fullPath, bookHash, bookBytes: currentBookBytes,
 		...page.position,
 		updatedAt: unchanged ? previous?.updatedAt || 0 : Math.max(Date.now(), (previous?.updatedAt || 0) + 1),
 		deviceId: unchanged ? previous?.deviceId : getState<string>('webdavDeviceId'),
@@ -396,7 +405,10 @@ export async function hideReader(options?: { focusEditor?: boolean }) {
 /** 列出当前书的章节，选择后继续使用当前阅读模式。 */
 export async function selectChapter() {
 	if (!currentChapter) return;
-	const items = currentChapter.book.chapterList.map(chapter => ({ label: chapter.label, chapter }));
+	const chapter = currentChapter;
+	await chapter.book.getContent();
+	if (currentChapter !== chapter) return;
+	const items = chapter.book.chapterList.map(chapter => ({ label: chapter.label, chapter }));
 	const item = await vscode.window.showQuickPick(items, { placeHolder: '选择阅读章节' });
 	if (item) await openChapter(item.chapter);
 }

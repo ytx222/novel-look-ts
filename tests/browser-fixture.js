@@ -33,6 +33,14 @@ window.addEventListener('DOMContentLoaded', () => {
 		const frames = async () => { for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame); };
 		const reports = [];
 		const assert = (condition, name) => { if (!condition) throw new Error(name); reports.push('PASS ' + name); };
+		const checkFlush = async (expected, name) => {
+			const id = messages.length + 1;
+			send('flushProgress', id);
+			await frames();
+			const reply = messages.find(message => message.type === 'flushed' && message.data.id === id)?.data;
+			assert(reply?.sessionId === sessionId && reply.position.lineOffset === expected.lineOffset
+				&& reply.position.characterOffset === expected.characterOffset, name);
+		};
 		try {
 			await frames();
 			send('showChapter', { sessionId: ++sessionId, title: '第一章 行进度测试', list: lines, position: { lineOffset: 8, characterOffset: 0 } });
@@ -54,12 +62,14 @@ window.addEventListener('DOMContentLoaded', () => {
 			updateZoom(1.5);
 			await frames();
 			assert(checkAnchor(1), '放大字体保持文字位置');
+			await checkFlush(saved, '缩放后未滚动时保留原字符位置');
 			for (const direction of [2, 3, 4, 1]) {
 				setCache('setting', { ...cache.setting, screenDirection: direction });
 				document.body.className = `body init screenDirection-${direction}`;
 				preserveReadingPosition();
 				await frames();
 				assert(checkAnchor(direction), `阅读方向 ${direction} 保持文字位置`);
+				await checkFlush(saved, `阅读方向 ${direction} 不改写原进度`);
 			}
 			content.style.width = '';
 			updateZoom(1);
@@ -67,6 +77,11 @@ window.addEventListener('DOMContentLoaded', () => {
 			send('showChapter', { sessionId: ++sessionId, title: '直接行进度', list: lines, position: { lineOffset: 12, characterOffset: 4 } });
 			await frames();
 			assert(getVisiblePosition(main, content).lineOffset === 12, '直接按行索引恢复进度');
+			await checkFlush({ lineOffset: 12, characterOffset: 4 }, '行内位置未滚动时精确回传');
+			const nearEnd = { lineOffset: 2, characterOffset: 1 };
+			send('showChapter', { sessionId: ++sessionId, title: '短章', list: ['第一行', '第二行', '第三行'], position: nearEnd });
+			await frames();
+			await checkFlush(nearEnd, '短章无法将目标行置顶时保留原进度');
 			send('showChapter', { sessionId: ++sessionId, title: '同名章节', list: ['另一部书的内容', ...lines], position: { lineOffset: 0, characterOffset: 0 } });
 			await frames();
 			send('showChapter', { sessionId: ++sessionId, title: '同名章节', list: ['新内容已加载', ...lines], position: { lineOffset: 0, characterOffset: 0 } });
@@ -74,10 +89,9 @@ window.addEventListener('DOMContentLoaded', () => {
 			assert(content.children[0].textContent === '新内容已加载', '同名章节刷新正文');
 			main.scrollTop = 1200;
 			await frames();
-			send('flushProgress', 42);
-			await frames();
-			const flushed = messages.find(message => message.type === 'flushed' && message.data.id === 42);
-			assert(flushed?.data.position.lineOffset > 0, '切换模式前同步可见行');
+			const scrolled = getVisiblePosition(main, content);
+			assert(scrolled.lineOffset > 0, '已滚动到后续正文行');
+			await checkFlush(scrolled, '切章并滚动后同步首个可见字符');
 			const beforeHide = JSON.stringify(cache.readPosition);
 			main.style.display = 'none';
 			savePosition();

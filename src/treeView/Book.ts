@@ -1,12 +1,13 @@
 import { getFileName } from '../file/fileUtil';
 import decode from '../file/encoding';
 import { splitBookChapters } from '../split';
-import { getExtensionUri, getStateDefault, setState } from '../util/util';
+import { getExtensionUri, getState, getStateDefault, setState } from '../util/util';
 import * as vscode from 'vscode';
 import { Chapter, ChapterGroup } from './Chapter';
 import { lastChapter } from './TreeViewProvider';
 import { createHash } from 'crypto';
 import { clearTimeout } from 'timers';
+import type { ReadingProgress } from '../reader';
 import { getProgressKey } from '../sync/progress';
 /**
  * 书
@@ -30,6 +31,10 @@ export class Book extends vscode.TreeItem {
 	private readKey?: string;
 	/** 复用最近一次读到的字节哈希，补读正文时重新校验。 */
 	private contentHash?: Promise<string>;
+	/** 跟随当前解码版本，不保留原始字节。 */
+	byteLength?: number;
+	/** 仅本地续读使用，云端和已读分组仍以完整文件哈希为准。 */
+	appendedFrom?: string;
 	/** 翻页补读和切章共用一次读取，避免重复解码整本书。 */
 	private contentLoading?: Promise<void>;
 	/**
@@ -116,9 +121,11 @@ export class Book extends vscode.TreeItem {
 		if (this.txt) return Promise.resolve();
 		if (this.contentLoading) return this.contentLoading;
 		const uri = vscode.Uri.file(this.fullPath);
-		this.contentLoading = Promise.resolve(vscode.workspace.fs.readFile(uri)).then(async bytes => {
+		const loading: Promise<void> = Promise.resolve(vscode.workspace.fs.readFile(uri)).then(async bytes => {
 			const hash = createHash('sha256').update(bytes).digest('hex');
 			const txt = await decode(bytes);
+			// 刷新书架可能发生在读取或解码期间。旧请求不能把过期目录写回缓存。
+			if (this.contentLoading !== loading) return this.getContent();
 			const readKey = 'bookRead:' + getProgressKey(getFileName(uri, true), hash);
 			if (this.readKey !== readKey) {
 				const entries = splitBookChapters(txt);
@@ -134,6 +141,15 @@ export class Book extends vscode.TreeItem {
 				this.readKey = readKey;
 				this.readList = readList;
 			}
+			const saved = getState<ReadingProgress>('readingProgress:' + this.fullPath);
+			const size = saved?.bookBytes;
+			this.appendedFrom = undefined;
+			if (saved?.bookHash && saved.bookHash !== hash && size && Number.isSafeInteger(size) && size > 0 && size < bytes.byteLength) {
+				// 只有旧 TXT 的每个字节都还在原位，才允许沿用追加章节前的位置。
+				const prefix = createHash('sha256').update(bytes.subarray(0, size)).digest('hex');
+				if (prefix === saved.bookHash) this.appendedFrom = prefix;
+			}
+			this.byteLength = bytes.byteLength;
 			this.txt = txt;
 			this.contentHash = Promise.resolve(hash);
 		}).catch(error => {
@@ -141,8 +157,9 @@ export class Book extends vscode.TreeItem {
 			vscode.window.showInformationMessage('获取书内容失败,错误信息已打印到控制台');
 			// 让阅读入口终止本次打开，保留已保存的阅读进度。
 			throw error;
-		}).finally(() => { this.contentLoading = undefined; });
-		return this.contentLoading;
+		}).finally(() => { if (this.contentLoading === loading) this.contentLoading = undefined; });
+		this.contentLoading = loading;
+		return loading;
 	}
 
 	/**
@@ -166,5 +183,6 @@ export class Book extends vscode.TreeItem {
 	clearTxt() {
 		console.log('清除txt', this.label);
 		this.txt = '';
+		this.contentLoading = undefined;
 	}
 }
