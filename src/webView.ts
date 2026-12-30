@@ -322,25 +322,27 @@ export let webViewMessageHandlers = {
 type MessageHandle = typeof webViewMessageHandlers;
 
 export type MessageTypes = keyof MessageHandle;
-type Message<T extends MessageTypes> = {
-	type: T;
-	data: Parameters<MessageHandle[T]>[0];
-};
+type MessageData = { [K in MessageTypes]: Parameters<MessageHandle[K]>[0] };
+
+/** 用同一个消息键关联处理器和参数。 */
+function dispatch<Data, K extends keyof Data>(
+	handlers: { [P in keyof Data]: (data: Data[P]) => void | Promise<void> },
+	message: { type: K; data: Data[K] }
+) {
+	return handlers[message.type]?.(message.data);
+}
+
 /** 将 Webview 消息分发给对应处理器，并统一报告阅读操作错误。 */
-async function onMessage<T extends MessageTypes>(e: Message<T>) {
+async function onMessage<T extends MessageTypes>(e: { type: T; data: MessageData[T] }) {
 	// TODO: 日志
 	console.log("收到webView message:  ", e);
-	// FIXME: 目前水平有限,解决不了这么复杂的类型推断问题,暂时先never吧
-	// 不过话说这玩意和any区别也没多大了
 	try {
-		await webViewMessageHandlers[e.type]?.(e.data as never as never);
+		await dispatch<MessageData, T>(webViewMessageHandlers, e);
 	} catch (error) {
 		console.error(error);
 		vscode.window.showErrorMessage(`阅读操作失败：${String(error)}`);
 	}
 }
-
-// onMessage({ type: 'zoom', data: '1' });
 
 /** 主动销毁阅读面板，供阅读模式切换和关闭流程调用。 (没有初始化则不销毁,随便调用) */
 export async function closeWebView() {
